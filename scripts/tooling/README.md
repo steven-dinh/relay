@@ -1,9 +1,14 @@
 # Relay Tools
 
-Relay Tools is optional development tooling shipped in the
-[Relay v0.3.0 source ZIP](https://github.com/steven-dinh/relay/releases/tag/v0.3.0).
-Use the source to run the CLI or build a standalone tools directory locally.
-The Relay model and Wally package contain runtime modules.
+Relay Tools is optional development tooling. The Relay model and Wally package
+contain runtime modules.
+
+- **Released tools.** Extract the v0.3.0 source ZIP and run the install commands
+  below from the extracted source root. The ZIP includes Relay Tools. Its
+  bundled guide still carries an older publication notice. [v0.3.0 release](https://github.com/steven-dinh/relay/releases/tag/v0.3.0)
+- **Newer tools.** Check out Relay's `main` branch and run the same commands from
+  the checkout root. Use a pinned commit when you need to rebuild the same tools
+  bundle. [Relay source on `main`](https://github.com/steven-dinh/relay/tree/main)
 
 Start with the [copyable project walkthrough](example/README.md). It keeps its
 schema, policy, workload and portable scenario together and is designed to be
@@ -11,10 +16,10 @@ copied outside this checkout before running the project-rooted CLI.
 
 ## Install and check a filesystem project
 
-The integrated CLI currently supports Windows with Lune 0.11.0 and PowerShell.
-Other CLI hosts return unsupported until native worker discovery/cancellation is
-qualified; the legacy commands remain available. From the Relay source checkout, prepare
-a tools directory at a new destination (spaces are supported):
+These steps apply to both the v0.3.0 source ZIP and a checkout of `main`.
+The integrated CLI supports Windows with Lune 0.11.0 and PowerShell. The legacy
+commands remain available on other hosts. From the selected source root, prepare
+a tools directory at a new destination (spaces are supported).
 
 ```powershell
 lune run scripts/relay-tools.luau doctor
@@ -79,10 +84,10 @@ run those configured operations separately. `--help` prints the current syntax.
 When checking an upgrade, use a [release-frozen baseline](../schema-compatibility.md#use-a-release-frozen-baseline)
 that includes the schema's authored imports.
 
-The new command exits 0 for passed, 1 for a valid check failure/change or stale
-inputs, and 2 for invalid configuration, unavailable required capability or tool
-failure. A required unsupported operation cannot pass. The old direct commands
-retain their existing arguments, output and exit behavior.
+The integrated `check` command exits 0 for passed, 1 for a valid check failure,
+change or stale inputs, and 2 for invalid configuration, unavailable required
+capability or tool failure. A required unsupported operation cannot pass. The
+direct commands keep their arguments and exit behavior.
 
 Each fresh analysis has a fifteen-second owned worker deadline, separate machine
 results, and bounded failure logs. Imports share one worker-owned path guard;
@@ -94,13 +99,23 @@ filesystem/network/process actions. File inputs are limited to 256 files/4 MiB;
 reparse/symlink paths are rejected. Source changes invalidate the captured result,
 including a new higher-priority module appearing beside a loaded `init.luau`.
 The source hash identifies captured file inputs, not undeclared environment data.
-Each job compiles the current schema once for inspection, comparison, scenarios,
-and declarations. The compatibility baseline is compiled separately. A profile
-that mutates an authored table in memory cannot revise the compiled schema.
 
 Studio can consume captured reports through the evolving
 [Relay Tools panel](../studio-inspector/README.md). Such a report does not prove
 that the current Studio editor source matches the captured filesystem source.
+
+## Changes after v0.3.0
+
+All three changes below are available on `main` starting at commit `d2cf84a`.
+
+- The integrated `compat` and `check` commands show endpoint and field changes
+  with before and after values in text output.
+- Both compatibility commands use JSON arrays for ordered field lists, including
+  `[]` for empty lists. The v0.3.0 direct compatibility command can emit `{}` for
+  an empty field list.
+- A job compiles the current schema once for inspection, comparison, scenarios,
+  and declarations. The compatibility baseline compiles separately. A profile
+  that mutates an authored table in memory cannot revise the compiled schema.
 
 ## Shared contracts
 
