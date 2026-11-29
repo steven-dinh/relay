@@ -284,6 +284,8 @@ local EXPECTED_FILES = {
 	"benchmarks/profiling/html/verify-extractor.mjs",
 	"benchmarks/profiling/html/verify-normalizer.mjs",
 	"benchmarks/quick/README.md",
+	"benchmarks/quick/ArchiveFrames.luau",
+	"benchmarks/quick/archive.luau",
 	"benchmarks/quick/Config.luau",
 	"benchmarks/quick/Model.luau",
 	"benchmarks/quick/CoreAdapters.luau",

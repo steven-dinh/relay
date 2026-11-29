@@ -16,6 +16,21 @@ The benchmark starts automatically and prints results to the client Output.
 The default compares Native RemoteEvent and the current local Relay source,
 including uncommitted changes. No external library installation is needed.
 
+To save a Quick diagnostic from a built place on Windows, create a fresh ignored
+output directory and pass the Studio executable, place, and directory to the
+archive command. It uses one-client multiplayer for ordinary diagnostics and
+solo Play for LibMP builds. Its receipt records the exact archived JSON digest.
+
+```powershell
+New-Item -ItemType Directory .tmp/quick-archive
+lune run benchmarks/quick/archive.luau 'C:/path/to/RobloxStudioBeta.exe' .tmp/relay-quick.rbxlx .tmp/quick-archive
+```
+
+The archive checks short Studio log frames for completeness and retains the
+launch inputs, logs, and diagnostic JSON. A successful receipt requires client
+and server completion and rejects a session invalidation in the collected logs,
+including during shutdown. These results remain outside rankings.
+
 ## Compare consumer payload categories
 
 Build one category for a single library, or run all five categories for every

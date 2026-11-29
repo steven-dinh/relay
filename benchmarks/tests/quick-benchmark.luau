@@ -601,6 +601,67 @@ rejectCoreBuild({ "--case", "schema-buffer-c2s", "--all" }, "cannot be combined"
 rejectCoreBuild({ "--case", "schema-buffer-c2s", "--profile-receive" }, "cannot be combined")
 rejectCoreBuild({ "--case", "schema-buffer-c2s", "--adapters", "native-reliable" }, "exactly one relay-reliable")
 
+do
+	local Frames = require("../quick/ArchiveFrames")
+	local marker = "RELAY_QUICK_ARCHIVE_" .. string.rep("a", 32)
+	local body = string.rep('"diagnostic payload" ', 9000)
+	local lines = {}
+	luau.load(Frames.emitterSource(marker) .. "\nemit(...)", { environment = {
+		print = function(line)
+			assert(#line < 892, "Quick archive frame exceeds the observed Studio log budget")
+			table.insert(lines, "Studio log prefix: " .. line)
+		end,
+	} })(body)
+	assert(Frames.collect(table.concat(lines, "\r\n"), marker) == body, "Quick archive round trip lost bytes")
+	local finish = marker .. " SERVER\n" .. marker .. " FINISH QuickArchiveComplete 1.2.3"
+	local serverLog, invalidated = Frames.sessionLogStatus(finish, marker)
+	assert(serverLog and not invalidated)
+	local _, lateFailure = Frames.sessionLogStatus(finish
+		.. "\n[Relay quick] FAILED; all results from this Play session are invalid. Stop/Play to retry: libmp-cleanup-failed", marker)
+	assert(lateFailure, "a completed archive must retain shutdown invalidations")
+	lines[2] = string.sub(lines[2], 1, -3)
+	assert(not pcall(Frames.collect, table.concat(lines, "\n"), marker), "truncated Quick archive must fail closed")
+end
+
+do
+	local archive = fs.readFile("benchmarks/quick/archive.luau")
+	local finishTemplate = assert(string.match(archive, "server%.Source = string%.format%(%[%[(.-)%]%]"))
+	local status, failure, listener, terminal
+	local services = {
+		OnServerEvent = { Once = function(_, fn) listener = fn end },
+		GetService = function(self) return self end,
+		WaitForChild = function(self) return self end,
+		GetAttribute = function(_, name)
+			if name == "QuickStatus" then return status end
+			assert(name == "QuickFailure")
+			return failure
+		end,
+		EndTest = function(_, value) terminal = value end,
+	}
+	luau.load(string.format(finishTemplate, "test SERVER"), { environment = {
+		game = services, print = function(value) assert(value == "test SERVER") end,
+	} })()
+	status = "Complete"
+	listener(nil, true)
+	assert(terminal == "QuickArchiveComplete")
+	listener(nil, false)
+	assert(terminal == "QuickArchiveFailed")
+	status, failure = "Failed", "callback after completion"
+	listener(nil, true)
+	assert(terminal == "QuickArchiveFailed", "client completion cannot override a late server failure")
+
+	local deps = {
+		["@lune/process"] = { cwd = "C:/fixture", env = {}, args = { "missing.exe", "quick.rbxlx", "output" } },
+		["@lune/fs"] = { isFile = function(path) assert(path == "C:/fixture/missing.exe"); return false end },
+		["../host/BroadcastStudy"] = {},
+	}
+	local ok, reason = pcall(luau.load(archive, { environment = {
+		require = function(name) return deps[name] or {} end,
+	} }))
+	assert(not ok and string.find(tostring(reason), "Studio executable does not exist", 1, true),
+		"missing Studio must fail before writing launch files or acquiring the lease")
+end
+
 local tinyRpcConfig = table.clone(Config)
 tinyRpcConfig.caseId = "tiny-rpc"
 local function mockQuickBuild(arguments, config)
