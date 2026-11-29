@@ -29,6 +29,7 @@ end
 
 local groupManager: GroupManager? = nil
 local scoreState: ScoreState? = nil
+local scoreAudience: { Player } = {}
 local playerAddedConnection: RBXScriptConnection? = nil
 local playerRemovingConnection: RBXScriptConnection? = nil
 local heartbeatConnection: RBXScriptConnection? = nil
@@ -42,6 +43,7 @@ local lastNoticeRoles: { [Player]: string } = {}
 local function destroyScoreState()
 	local state = scoreState
 	scoreState = nil
+	table.clear(scoreAudience)
 	if state ~= nil then state:Destroy() end
 end
 
@@ -66,8 +68,6 @@ local function nextTick(): boolean
 end
 
 local function rebuildAudiences(leaving: Player?)
-	-- State lanes capture recipients, so discard the old lane before changing groups.
-	destroyScoreState()
 	local manager = groupManager
 	if manager == nil then stop("Destroyed"); return end
 
@@ -109,10 +109,21 @@ local function rebuildAudiences(leaving: Player?)
 
 	local currentSpectators, problem = manager:Members("spectators")
 	if currentSpectators == nil then stop(problem or "MissingGroup"); return end
-	if #currentSpectators > 0 then
+	local sameAudience = #currentSpectators == #scoreAudience
+	if sameAudience then
+		for index, player in currentSpectators do
+			if scoreAudience[index] ~= player then
+				sameAudience = false
+				break
+			end
+		end
+	end
+	if not sameAudience then destroyScoreState() end
+	if scoreState == nil and #currentSpectators > 0 then
 		local stateResult, stateError = server:CreateState(currentSpectators, 0.02)
 		if stateResult == nil then stop(stateError and stateError.code or "StateCreateFailure"); return end
 		scoreState = stateResult
+		scoreAudience = currentSpectators
 		if not nextTick() then stop("TickLimit"); return end
 		local queued, queueError = stateResult.events.Score:Put(1, "Normal", tick, score)
 		if not queued then stop(queueError and queueError.code or "QueueFailure"); return end

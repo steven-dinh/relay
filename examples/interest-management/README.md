@@ -43,10 +43,11 @@ Roster compaction can change roles, including promoting a former spectator.
 message is the public active-player announcement. It excludes spectators and
 players who are not due for a notice.
 A group membership change does not change recipients already captured by a
-State lane. Before each rebuild, the server destroys the spectator score lane,
-explicitly excludes the departing Player, replaces all groups, then creates a new
-bounded lane and seeds the latest absolute score with a strictly increasing tick
-when spectators remain.
+State lane. The server explicitly excludes the departing Player, replaces the
+groups, then compares the validated spectator list in order. An identical list
+keeps the lane and its pending score. A different list destroys the old lane and,
+when spectators remain, creates a new one and seeds the latest absolute score
+with a strictly increasing tick.
 
 The `Score` event uses one key on the `State` queue. Newer unsent snapshots
 replace older ones; destroying a lane discards its pending snapshot. A new lane

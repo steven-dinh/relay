@@ -311,6 +311,42 @@ end
 
 do
 	local runtime = ServerRuntime.new()
+	for _ = 1, 3 do runtime:addPlayer() end
+	local spectator = runtime:addPlayer()
+	local heartbeat, destroying, warnings = launchServer(runtime)
+	local client = launchClient()
+	local function expectScore(index, player, tick, score)
+		local fire = runtime.fires[index]
+		assert(#runtime.fires == index and fire.player == player, "only the expected spectator gets the score")
+		client.remote.OnClientEvent:fire(table.unpack(fire.values, 1, fire.values.n))
+		local update = client.output[#client.output]
+		assert(update[1] == "Score snapshot" and update[2] == score and update[4] == tick)
+	end
+	runtime:advance(0.02)
+	expectScore(1, spectator, 1, 0)
+
+	heartbeat:Fire(1)
+	runtime:advance(0.015)
+	local newcomer = runtime:addPlayer() -- The fourth player stays a spectator.
+	runtime:advance(0.01)
+	assert(#runtime.fires == 2, "unchanged spectators keep the pending score's flush deadline")
+	expectScore(2, spectator, 2, 1)
+
+	heartbeat:Fire(1)
+	runtime:advance(0.015)
+	runtime:removePlayer(spectator) -- The newcomer takes the fourth roster slot.
+	runtime:advance(0.01)
+	assert(#runtime.fires == 2, "replacing a spectator cancels pending work for the old audience")
+	runtime:advance(0.02)
+	expectScore(3, newcomer, 4, 2)
+
+	destroying:Fire()
+	client.destroying:Fire()
+	assert(#warnings == 0 and runtime.connections == 0 and runtime:activeTimers() == 0)
+end
+
+do
+	local runtime = ServerRuntime.new()
 	for _ = 1, 4 do runtime:addPlayer() end
 	local heartbeat, _, warnings = launchServer(runtime)
 	local client = launchClient()
