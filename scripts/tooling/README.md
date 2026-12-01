@@ -3,9 +3,8 @@
 Relay Tools is optional development tooling. The Relay model and Wally package
 contain runtime modules.
 
-- **Released tools.** Extract the v0.3.0 source ZIP and run the install commands
-  below from the extracted source root. The ZIP includes Relay Tools. Its
-  bundled guide still carries an older publication notice. [v0.3.0 release](https://github.com/steven-dinh/relay/releases/tag/v0.3.0)
+- **Released tools.** Extract the v0.3.1 source ZIP and run the install commands
+  below from the extracted source root. [v0.3.1 release](https://github.com/steven-dinh/relay/releases/tag/v0.3.1)
 - **Newer tools.** Check out Relay's `main` branch and run the same commands from
   the checkout root. Use a pinned commit when you need to rebuild the same tools
   bundle. [Relay source on `main`](https://github.com/steven-dinh/relay/tree/main)
@@ -16,7 +15,7 @@ copied outside this checkout before running the project-rooted CLI.
 
 ## Install and check a filesystem project
 
-These steps apply to both the v0.3.0 source ZIP and a checkout of `main`.
+These steps apply to both the v0.3.1 source ZIP and a checkout of `main`.
 The integrated CLI supports Windows with Lune 0.11.0 and PowerShell. The legacy
 commands remain available on other hosts. From the selected source root, prepare
 a tools directory at a new destination (spaces are supported).
@@ -104,9 +103,7 @@ Studio can consume captured reports through the evolving
 [Relay Tools panel](../studio-inspector/README.md). Such a report does not prove
 that the current Studio editor source matches the captured filesystem source.
 
-## Changes after v0.3.0
-
-All three changes below are available on `main` starting at commit `d2cf84a`.
+## Changes in v0.3.1
 
 - The integrated `compat` and `check` commands show endpoint and field changes
   with before and after values in text output.

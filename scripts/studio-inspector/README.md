@@ -1,8 +1,8 @@
 # Relay Studio Network Inspector
 
-This optional post-candidate Studio plugin displays bounded snapshots produced
-by `Relay.inspect` and `session:GetDiagnostics()`. It is not included in the
-published 0.2.0 install or frozen private 0.3.0 candidate. The adapter writes
+This optional Studio plugin displays bounded snapshots produced by
+`Relay.inspect` and `session:GetDiagnostics()`. Its source ships in the v0.3.1
+source ZIP. The adapter writes
 one marked `StringValue` per attached session. It never stores message payloads,
 handler data, Players, or raw error messages. Native Studio server/client
 observation is qualified separately for each frozen source selection; portable

@@ -2,7 +2,7 @@
 
 Relay is a standalone Roblox event library with fixed schemas, reliable delivery
 by default, and optional per-event unreliable delivery. It has no runtime
-dependencies. This checkout documents Relay `0.3.0`. The Wally package is
+dependencies. This checkout documents Relay `0.3.1`. The Wally package is
 private. Each GitHub release starting with `v0.2.0` preserves matching docs
 and examples in its tag and source ZIP.
 
@@ -22,7 +22,7 @@ and examples in its tag and source ZIP.
 
 ## Install Relay
 
-Download [Relay v0.3.0](https://github.com/steven-dinh/relay/releases/download/v0.3.0/Relay-v0.3.0.rbxmx)
+Download [Relay v0.3.1](https://github.com/steven-dinh/relay/releases/download/v0.3.1/Relay-v0.3.1.rbxmx)
 and import the model into `ReplicatedStorage`. Add the ModuleScript and scripts
 from [`examples/quickstart/`](examples/quickstart/) to the locations shown on the
 [quickstart page](https://steven-dinh.github.io/relay/), then press Play.
@@ -30,9 +30,9 @@ The server prints each received Ping in Studio's Output window. Change
 `Ping:Send(1)` in the client script to `Ping:Send(2)` to verify that your edit
 arrives at the server.
 
-The [0.3.0 source ZIP](https://github.com/steven-dinh/relay/releases/download/v0.3.0/Relay-v0.3.0-source.zip)
-includes the matching [API reference](https://github.com/steven-dinh/relay/blob/v0.3.0/docs/reference.md)
-and [examples](https://github.com/steven-dinh/relay/tree/v0.3.0/examples).
+The [0.3.1 source ZIP](https://github.com/steven-dinh/relay/releases/download/v0.3.1/Relay-v0.3.1-source.zip)
+includes the matching [API reference](https://github.com/steven-dinh/relay/blob/v0.3.1/docs/reference.md)
+and [examples](https://github.com/steven-dinh/relay/tree/v0.3.1/examples).
 
 Build the quickstart place from the repository root:
 

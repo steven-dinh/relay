@@ -1,8 +1,7 @@
 # Optional roblox-ts declarations
 
 This optional development tooling generates a TypeScript declaration from a
-Relay Luau schema. It is post-candidate tooling, not part of the published
-0.2.0 installation or frozen private 0.3.0 candidate. The Luau schema remains
+Relay Luau schema. It ships in the v0.3.1 source ZIP. The Luau schema remains
 the source of truth: there is no second IDL and no roblox-ts dependency in
 Relay's runtime package.
 

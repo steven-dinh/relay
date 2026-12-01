@@ -506,7 +506,7 @@ local function validateTaggedUnion(proof, installation, clientCount, readinessCl
         end
     end
 
-    assert(type(installation) == "table" and installation.version == "0.3.0"
+    assert(type(installation) == "table" and installation.version == "0.3.1"
         and type(installation.firstInputs) == "table" and #installation.firstInputs == clientCount,
         "model-loaded Relay version and initial event evidence")
     for index, entry in installation.firstInputs do

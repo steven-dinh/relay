@@ -30,6 +30,7 @@
       <details class="contents" open>
         <summary>Releases</summary>
         <nav aria-label="Releases">
+          <a href="#v0-3-1">0.3.1</a>
           <a href="#v0-3-0">0.3.0</a>
           <a href="#v0-2-0">0.2.0</a>
           <a href="#v0-1-0">0.1.0</a>
@@ -37,6 +38,14 @@
       </details>
     </aside>
     <div class="content">
+
+      <section id="v0-3-1">
+        <h2>0.3.1</h2>
+        <p class="note"><time datetime="2026-11-30">November 30, 2026</time> · <a href="https://github.com/steven-dinh/relay/releases/tag/v0.3.1">Full release notes</a></p>
+        <p>Relay reuses size calculations when flushing full server batches, stops scanning once a paced packet is full, and reduces repeated work in transport checks and State queue status queries.</p>
+        <p>Fixed-width records, compact CFrames and floats, packed booleans, and exact Stream snapshot comparisons have optimized encoding, decoding or comparison paths. <a href="./benchmarks.html">Benchmark results and workloads</a></p>
+        <p>Relay Tools shows field-level compatibility changes in text output. The standalone compatibility command now writes an empty field list as <code>[]</code>, matching the integrated CLI. Each tooling job compiles the current schema once.</p>
+      </section>
 
       <section id="v0-3-0">
         <h2>0.3.0</h2>

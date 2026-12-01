@@ -718,26 +718,26 @@ local sitePages = {
 }
 local readme = fs.readFile("README.md")
 local reference = fs.readFile("docs/reference.md")
-local publishedModel = "https://github.com/steven-dinh/relay/releases/download/v0.3.0/Relay-v0.3.0.rbxmx"
-local publishedTag = "https://github.com/steven-dinh/relay/tree/v0.3.0"
+local publishedModel = "https://github.com/steven-dinh/relay/releases/download/v0.3.1/Relay-v0.3.1.rbxmx"
+local publishedTag = "https://github.com/steven-dinh/relay/tree/v0.3.1"
 local publishedReference = "https://github.com/steven-dinh/relay/blob/v0.2.0/docs/reference.md"
 local publishedInstall = "https://github.com/steven-dinh/relay/releases/latest"
 local developmentReference = "https://github.com/steven-dinh/relay/blob/main/docs/reference.md"
-assert(string.find(readme, publishedModel, 1, true), "README must link the published v0.3.0 model")
-assert(string.find(readme, "https://github.com/steven-dinh/relay/blob/v0.3.0/docs/reference.md", 1, true),
-    "README must link the published v0.3.0 reference")
+assert(string.find(readme, publishedModel, 1, true), "README must link the published v0.3.1 model")
+assert(string.find(readme, "https://github.com/steven-dinh/relay/blob/v0.3.1/docs/reference.md", 1, true),
+    "README must link the published v0.3.1 reference")
 assert(string.find(readme, "https://steven-dinh.github.io/relay/changelog.html", 1, true),
     "README must link the changelog")
 assert(string.find(readme, developmentReference, 1, true), "README must retain the development reference")
-assert(string.find(site, publishedModel, 1, true), "quickstart page must link the published v0.3.0 model")
-assert(string.find(site, publishedTag, 1, true), "quickstart page must link the v0.3.0 source tag")
+assert(string.find(site, publishedModel, 1, true), "quickstart page must link the published v0.3.1 model")
+assert(string.find(site, publishedTag, 1, true), "quickstart page must link the v0.3.1 source tag")
 assert(string.find(sitePages["changelog.html"], publishedReference, 1, true),
     "changelog must link the historical v0.2.0 reference")
 assert(string.find(sitePages["guide.html"], publishedInstall, 1, true),
     "guide must link the latest release")
 assert(string.find(sitePages["guide.html"], developmentReference .. "#events", 1, true),
     "guide must link the current event reference")
-assert(string.find(reference, publishedModel, 1, true), "reference must link the published v0.3.0 model")
+assert(string.find(reference, publishedModel, 1, true), "reference must link the published v0.3.1 model")
 assert(string.find(reference, publishedReference, 1, true), "reference must retain the historical v0.2.0 link")
 assert(string.find(reference, publishedInstall, 1, true), "reference must link the latest release")
 assert(string.find(reference, "https://github.com/steven-dinh/relay/blob/main/docs/reference.md", 1, true),
@@ -751,7 +751,7 @@ for pageName, document in pairs(sitePages) do
 end
 assert(string.find(sitePages["changelog.html"], '<a href="./changelog.html" aria-current="page"', 1, true),
     "changelog must mark its navigation item as current")
-for _, version in { "0.1.0", "0.2.0", "0.3.0" } do
+for _, version in { "0.1.0", "0.2.0", "0.3.0", "0.3.1" } do
     local versionId = string.gsub(version, "%.", "-")
     assert(string.find(sitePages["changelog.html"], `id="v{versionId}"`, 1, true),
         `changelog must include the {version} release notes`)
@@ -819,9 +819,9 @@ for pageName, document in pairs(sitePages) do
         end
         -- Resolve published fragments against the checkout reference without fetching GitHub.
         local publishedAnchor = string.match(href,
-            "^https://github%.com/steven%-dinh/relay/blob/v0%.3%.0/docs/reference%.md#([%w%-]+)$")
+            "^https://github%.com/steven%-dinh/relay/blob/v0%.3%.1/docs/reference%.md#([%w%-]+)$")
         if publishedAnchor then
-            assert(referenceAnchors[publishedAnchor], `v0.3.0 link has no matching checkout anchor {href} on {pageName}`)
+            assert(referenceAnchors[publishedAnchor], `v0.3.1 link has no matching checkout anchor {href} on {pageName}`)
         end
     end
 end

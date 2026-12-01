@@ -1,7 +1,7 @@
 # Relay API reference
 
-This reference describes Relay `0.3.0`. Download the [v0.3.0 Studio model](https://github.com/steven-dinh/relay/releases/download/v0.3.0/Relay-v0.3.0.rbxmx)
-or read the matching [v0.3.0 reference](https://github.com/steven-dinh/relay/blob/v0.3.0/docs/reference.md).
+This reference describes Relay `0.3.1`. Download the [v0.3.1 Studio model](https://github.com/steven-dinh/relay/releases/download/v0.3.1/Relay-v0.3.1.rbxmx)
+or read the matching [v0.3.1 reference](https://github.com/steven-dinh/relay/blob/v0.3.1/docs/reference.md).
 The [v0.2.0 reference](https://github.com/steven-dinh/relay/blob/v0.2.0/docs/reference.md)
 documents that older release. The [development reference](https://github.com/steven-dinh/relay/blob/main/docs/reference.md)
 tracks ongoing changes on `main`.
