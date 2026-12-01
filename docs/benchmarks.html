@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#191a1d">
-  <meta name="description" content="Two-pass Roblox Studio benchmark observations for Relay 0.3.0, native RemoteEvent, and eight networking libraries.">
+  <meta name="description" content="Roblox Studio timings for Relay 0.3.1, Relay 0.3.0 and native RemoteEvent, plus a seven-workload comparison across ten libraries and adapters.">
   <title>Relay benchmarks</title>
   <link rel="stylesheet" href="./styles.css">
   <script src="./site.js" defer></script>
@@ -24,13 +24,16 @@
   </header>
   <main class="page" id="main" tabindex="-1">
     <header class="page-heading">
-      <h1>Relay 0.3.0 benchmarks</h1>
-      <p class="lede">Seven Roblox Studio workloads with Relay, native RemoteEvent, and eight other networking libraries.</p>
+      <h1>Relay benchmarks</h1>
+      <p class="lede">Studio send timings and offline codec measurements for Relay 0.3.1, with the earlier seven-workload library comparison below.</p>
     </header>
     <aside class="sidebar">
       <details class="contents" open>
         <summary>On this page</summary>
         <nav aria-label="Workloads">
+          <a href="#relay-0-3-1">0.3.1 release comparison</a>
+          <a href="#record-codecs">Fixed-width record codecs</a>
+          <a href="#relay-0-3">0.3.0 library comparison</a>
           <a href="#tiny-steady">Steady Tiny events</a>
           <a href="#state-steady">Steady State events</a>
           <a href="#state-burst">Burst State events</a>
@@ -42,8 +45,55 @@
       </details>
     </aside>
     <div class="content">
+      <section id="relay-0-3-1" aria-labelledby="relay-0-3-1-title">
+        <h2 id="relay-0-3-1-title">Relay 0.3.1 release comparison</h2>
+        <p>On November 30, 2026, we tested Relay 0.3.1 (<a href="https://github.com/steven-dinh/relay/commit/916a66cffc3dfe867f50edbd8c9fc09dbee101e7"><code>916a66c</code></a>), Relay 0.3.0 (<a href="https://github.com/steven-dinh/relay/tree/v0.3.0"><code>7a59b80</code></a>) and native RemoteEvent on one Windows 11 host (Ryzen 7 5700X) using Studio <code>0.748.0.7481526</code>. The two Studio tables show pass 1 / pass 2. The second pass reversed the full launch order. Each of the 12 fresh multiplayer sessions measured 30 windows after warmup. The lower median call duration switched releases between passes in both workloads.</p>
+        <h3>Burst sends from one client</h3>
+        <p>The client sent four State events per frame. The receiver verified all 7,200 measured deliveries across the six launches. From pass 1 to pass 2, the native median frame interval changed by −2.2% and the native median call duration by −8.2%.</p>
+        <div class="table-frame" tabindex="0" role="region" aria-label="Burst sends from one client">
+          <table class="benchmark-table">
+            <thead><tr><th scope="col">Sender</th><th scope="col">Sender FPS</th><th scope="col">Frame median (ms)</th><th scope="col">Frame p95 (ms)</th><th scope="col">Call median (µs/event)</th><th scope="col">Summed calls median (µs/frame)</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Relay 0.3.1</th><td>217.9 / 217.9</td><td>4.589 / 4.588</td><td>7.719 / 8.205</td><td>12.40 / 13.90</td><td>67.10 / 72.35</td></tr>
+              <tr><th scope="row">Relay 0.3.0</th><td>221.0 / 219.0</td><td>4.524 / 4.566</td><td>7.647 / 7.739</td><td>15.70 / 13.85</td><td>77.05 / 72.05</td></tr>
+              <tr><th scope="row">Roblox RemoteEvent</th><td>218.4 / 223.4</td><td>4.579 / 4.477</td><td>7.905 / 7.176</td><td>9.70 / 8.90</td><td>46.90 / 42.60</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>Broadcast to one client</h3>
+        <p>The server broadcast one State event per frame. The receiver verified all 21,600 measured deliveries across the six launches. From pass 1 to pass 2, the native median frame interval changed by +0.03% and the native median call duration by −7.6%.</p>
+        <div class="table-frame" tabindex="0" role="region" aria-label="Broadcast to one client">
+          <table class="benchmark-table">
+            <thead><tr><th scope="col">Sender</th><th scope="col">Sender FPS</th><th scope="col">Frame median (ms)</th><th scope="col">Frame p95 (ms)</th><th scope="col">Call median (µs/event)</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Relay 0.3.1</th><td>218.3 / 218.2</td><td>4.582 / 4.582</td><td>7.999 / 7.902</td><td>35.10 / 38.10</td></tr>
+              <tr><th scope="row">Relay 0.3.0</th><td>218.3 / 218.8</td><td>4.581 / 4.571</td><td>7.791 / 7.770</td><td>37.30 / 34.40</td></tr>
+              <tr><th scope="row">Roblox RemoteEvent</th><td>218.9 / 218.9</td><td>4.568 / 4.569</td><td>7.852 / 7.729</td><td>18.40 / 17.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Each adapter sends an ordinary reliable State event carrying a sequence number, entity ID, position, yaw and health. Call duration measures elapsed time inside the sender’s submission. Deferred transport and receiver work fall outside that interval. Sender FPS is 1,000 divided by the median sender frame interval in milliseconds. The offered event rate varies with that interval. These two launches per entry describe this host and workload. They provide limited evidence for a repeatable release-to-release difference.</p>
+      </section>
+      <section id="record-codecs" aria-labelledby="record-codecs-title">
+        <h2 id="record-codecs-title">Fixed-width record codecs</h2>
+        <p>How long does Relay take to encode or decode a frame containing 16 entity records? Each record carries an ID, a score and a boolean. The first fixture produces a 121-byte frame. The second adds a compact CFrame and enables bit packing, producing a 133-byte frame.</p>
+        <div class="table-frame" tabindex="0" role="region" aria-label="Codec timings in microseconds per frame">
+          <table class="benchmark-table">
+            <caption>Median time in µs per frame, measured offline with Lune 0.11.0 on Windows. Lower is faster.</caption>
+            <thead><tr><th scope="col">Operation</th><th scope="col">0.3.0</th><th scope="col">0.3.0 repeat</th><th scope="col">0.3.1</th><th scope="col">Max. control drift</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">16 records · encode</th><td>71.95</td><td>72.71</td><td>32.28</td><td>2.9%</td></tr>
+              <tr><th scope="row">16 records · decode</th><td>35.18</td><td>35.07</td><td>17.91</td><td>2.6%</td></tr>
+              <tr><th scope="row">Compact CFrame + 16 records · encode</th><td>151.33</td><td>149.85</td><td>115.43</td><td>3.9%</td></tr>
+              <tr><th scope="row">Compact CFrame + 16 records · decode</th><td>55.67</td><td>54.92</td><td>55.39</td><td>7.8%</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Each timing value is the median of eight process medians. Each process ran three warmup windows, then 12 measured windows, rotating the order of both releases and an identical 0.3.0 control. Each role processed 1,024 frames per window. For each process, we calculated the median percentage change from 0.3.0 to its repeat across paired windows. The drift column shows the largest absolute value across the eight processes.</p>
+        <p>Each timed loop called the compiled frame encoder or decoder on prebuilt input. Both decoders received identical bytes. Separate checks verified frame bytes and decoded values for all 256 inputs per fixture and release. The Studio tables above measure sender frame intervals and submission calls. <a href="https://github.com/steven-dinh/relay/blob/v0.3.1/benchmarks/quick/SchemaFixtures.luau">Payload fixtures</a></p>
+      </section>
       <section id="relay-0-3" aria-labelledby="relay-0-3-title">
-        <h2 id="relay-0-3-title">Results by workload</h2>
+        <h2 id="relay-0-3-title">Relay 0.3.0 library comparison</h2>
         <p>Relay and native RemoteEvent had similar sender frame times on steady sends. Median send-call time for steady State was 27 to 29 µs in Relay and about 14 µs in native. Tiny request/echo medians were about 8.3 ms for both. Relay's p95 was 12.9 ms in both passes. Native measured 9.5 and 11.1 ms.</p>
         <p>Each pass has its own rank column. Lower median frame time ranks first, or lower median round-trip time in the request/echo table. Rows follow pass 1 rank. In the timing columns, the left value is pass 1 and the right value is pass 2. The first-place adapter changed between passes in all 11 comparison groups. Each library had two fresh Studio launches per workload. The 30 windows within a launch share that session.</p>
         <details id="method">

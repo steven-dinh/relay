@@ -1,7 +1,11 @@
 # Relay benchmarks
 
-See the [November 23, 2026 Relay v0.3.0 Studio results](../docs/benchmarks.html)
-for the published two-pass workload tables and measurement method.
+The [Relay 0.3.1 release comparison](../docs/benchmarks.html#relay-0-3-1)
+measures reliable State sends and broadcasts against 0.3.0 and native RemoteEvent.
+The [offline codec timings](../docs/benchmarks.html#record-codecs) compare encoding
+and decoding 16 fixed-width records, with and without a compact CFrame.
+The [Relay 0.3.0 library comparison](../docs/benchmarks.html#relay-0-3)
+covers seven workloads across ten adapters.
 
 For fast local iterations, use the [quick Studio benchmark](quick/README.md).
 It compares selected libraries in one Play session and can rerun without
