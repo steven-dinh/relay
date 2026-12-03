@@ -439,8 +439,10 @@ local function create(owner, event, target, broadcast, options, encode, decode)
 			record.pendingClear = false
 			record.revision += 1
 			record.state = "Active"
-			if resuming then record.urgent = true end
-			record.lastError = nil
+			if resuming then
+				record.urgent = true
+				record.lastError = nil
+			end
 			scheduleSubmission(record, currentOwner.now())
 			return true, nil
 		end,

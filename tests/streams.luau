@@ -388,6 +388,7 @@ do
 	assert(stream:SetFast(false))
 	local retryTimer = runtime.timers[#runtime.timers]
 	local cancelledTimers = runtime.cancelledTimers
+	assert(stream:Set(2))
 	assert(stream:Urgent() and stream:Urgent() and runtime:activeTimers() == 1
 		and runtime.timers[#runtime.timers] == retryTimer and runtime.cancelledTimers == cancelledTimers
 		and #runtime.fires == 1 and server:GetDiagnostics().counters.outboundByteRejected == 1
@@ -402,9 +403,9 @@ do
 	assert(server:GetDiagnostics().counters.outboundByteRejected == 2)
 	runtime:advance(210)
 	local delivered = assert(latest(runtime, compiled.events.Output.id, "target"))
-	local _, header = decodeFire(compiled.events.Output, delivered)
-	assert(#runtime.fires == 2 and stream:GetStatus().lastError == nil and header.sequence == 2,
-		"budget refusals do not commit an ordered sequence")
+	local _, header, values = decodeFire(compiled.events.Output, delivered)
+	assert(#runtime.fires == 2 and stream:GetStatus().lastError == nil and header.sequence == 2 and values[3] == 2,
+		"the retry sends the latest value without skipping an ordered sequence")
 	server:Destroy()
 end
 
