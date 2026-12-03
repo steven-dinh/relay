@@ -77,7 +77,7 @@ local function reconcileAudience(excluded: Player?)
 	for _, player in Players:GetPlayers() do
 		if player ~= excluded then
 			activeIndex += 1
-			local allowed, problem = entityState:SetViewer(player, activeIndex == 1)
+			local allowed, problem = entityState:SetViewer(player, activeIndex == 1 and player ~= reentryPlayer)
 			if not allowed then stop(problem); return end
 		end
 	end
@@ -113,12 +113,9 @@ heartbeatConnection = RunService.Heartbeat:Connect(function(deltaTime)
 			end
 		end
 	elseif updateCount == 10 then
-		local player = reentryPlayer
 		reentryPlayer = nil
-		if player ~= nil and isCurrentPlayer(player) then
-			local reentered, problem = entityState:SetViewer(player, true)
-			if not reentered then stop(problem); return end
-		end
+		reconcileAudience(nil)
+		if stopped then return end
 	end
 
 	if updateCount == 12 then
