@@ -41,6 +41,42 @@ expect(changed, true, all)
 assert(not pcall(Verification.parseChanges, "M\0unterminated", ""), "truncated Git output accepted")
 assert(not pcall(Verification.parseChanges, "M\0", ""), "unpaired Git output accepted")
 
+local suites = {
+	{ label = "registered", path = "tests/registered.luau" },
+	{ label = "benchmark", path = "benchmarks/tests/benchmark.luau" },
+}
+local inventory = {
+	"tests/registered.luau", "tests/manual.luau",
+	"tests/nested/fixture.luau", "benchmarks/tests/benchmark.luau",
+}
+local manual = { ["tests/manual.luau"] = "Requires Studio" }
+Verification.checkTestRegistration(suites, inventory, manual)
+local expandedInventory = table.clone(inventory)
+table.insert(expandedInventory, "tests/unregistered.luau")
+local registered, issue = pcall(Verification.checkTestRegistration, suites, expandedInventory, manual)
+assert(not registered and string.find(tostring(issue), "unregistered top-level test: tests/unregistered.luau", 1, true),
+	"an omitted suite must be identified by its tracked path")
+assert(not pcall(Verification.checkTestRegistration, {
+	{ label = "first", path = "tests/registered.luau" },
+	{ label = "second", path = "tests/registered.luau" },
+}, inventory, manual), "duplicate test path accepted")
+assert(not pcall(Verification.checkTestRegistration, {
+	{ label = "same", path = "tests/registered.luau" },
+	{ label = "same", path = "benchmarks/tests/benchmark.luau" },
+}, inventory, manual), "duplicate test label accepted")
+assert(not pcall(Verification.checkTestRegistration, {
+	{ label = "manual", path = "tests/manual.luau" },
+}, inventory, manual), "manual suite registered automatically")
+assert(not pcall(Verification.checkTestRegistration, {
+	{ label = "unknown", path = "tests/missing.luau" },
+}, inventory, manual), "suite outside tracked inventory accepted")
+assert(not pcall(Verification.checkTestRegistration, suites, inventory, {
+	["tests/missing.luau"] = "obsolete",
+}), "stale manual test classification accepted")
+assert(not pcall(Verification.checkTestRegistration, suites, inventory, {
+	["tests/manual.luau"] = "",
+}), "manual test without a reason accepted")
+
 -- Real atomic reservations and ownership: same owner, distinct paths; cleanup
 -- cannot remove a neighbor or a report, and repeating it is harmless.
 local left, right = Verification.workspace("regression"), Verification.workspace("regression")

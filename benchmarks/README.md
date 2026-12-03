@@ -23,8 +23,11 @@ It captures exact client send-loop and server receive CPU scopes through ordinar
 Play, adds send/receive stage markers to isolated Relay copies, and prints compact
 reports with stage observations and slow frame intervals.
 Ordinary runs do not load LibMP. These instrumented observations remain separate
-from rankings. One real State-burst C2S workload passed native collector validation;
-timing/ranking qualification remains pending. See the [qualification status](../context.md).
+from rankings. Callback wrappers add timed work in portable probes, especially
+for small receives. Do not subtract that overhead from Studio captures or
+compare instrumented rows with stock timings. One real State-burst C2S workload
+passed native collector validation. Timing and ranking qualification remains
+pending. See the [qualification status](../context.md).
 
 For CPU marker diagnostics, the working private probe wraps non-yielding work
 in a client `PreSimulation` callback, pauses and retains the capture, then

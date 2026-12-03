@@ -14,6 +14,13 @@ Build the quickstart place from the repository root with:
 rojo build examples/quickstart/default.project.json --output relay-quickstart.rbxlx
 ```
 
+For editor type diagnostics, analyze the quickstart with `examples/quickstart` as
+the project working directory and a sourcemap generated from its
+`default.project.json`. Rojo's relative source paths resolve from that project
+directory, so analyzing the same files from the repository root can report
+unknown `require` paths even when the project is valid. The pinned quickstart
+type check runs as part of `lune run tests/public-types.luau`.
+
 ## Stop a replaceable producer
 
 When a producer can be replaced during play, keep cleanup in a controller that
@@ -100,6 +107,10 @@ Run `lune run tests/public-types.luau` to check the mapped example scripts.
 The example connects before startup and shows explicit cleanup. Choose rates and
 game-side validation for your application. A successful send is a transport
 handoff; arrange startup in your application when receiving early events matters.
+When porting asynchronous handlers, enqueue work into a bounded game-owned
+queue and return promptly: a yielding handler holds its receive lease, so later
+traffic for that endpoint can be dropped as busy. See
+[FIFO receive behavior](../docs/reference.md#explicit-fifo-batches).
 
 The `combat-inventory` example composes two event modules with `Relay.schema.compose`
 and adds an `Inspect` request with a typed `{ owned, count }` response. The server
@@ -110,6 +121,13 @@ and handles a request failure explicitly. Build it from the repository root:
 ```sh
 rojo build examples/combat-inventory/default.project.json --output .tmp/relay-combat-inventory-example.rbxlx
 ```
+
+The example prints the one-shot `Inspect` result. If a request feeds a
+replaceable panel, associate the request with the current panel generation and
+check that generation again when rendering after `Await`. Cancel pending work on
+close or replacement, but do not let a late successful result update a newer
+panel; cancellation cannot retract a settled reply or stop server work. See the
+[request contract](../docs/reference.md#requests).
 
 The `state-snapshots` example sends absolute replaceable state through a fixed
 caller-selected audience. Its shared definition enables listener readiness;
@@ -124,6 +142,68 @@ New Players are not added to a captured audience automatically. Build it with:
 ```sh
 rojo build examples/state-snapshots/default.project.json --output .tmp/relay-state-snapshots-example.rbxlx
 ```
+
+### Long-running State keys
+
+For bounded traffic views, assign each page a stable key and send the complete
+absolute page under that key. Keep `pageCount` fixed for the stream lifetime and
+send an empty snapshot when a page empties; shrinking the count silently leaves
+stale entities on clients. `Put` replaces the pending payload for the key as a
+whole, and `Flush` does not free it. A newer received full page repairs values
+missed by a client. Keep active keys across all State lanes within the shared
+64-key cap even after they flush, and pending body bytes within the shared
+16,384-byte budget.
+
+```luau
+for page = 1, pageCount do
+	local snapshot = makeAbsolutePage(page, currentTraffic)
+	-- Page declares (pageId, tick, poses), with IDs in each pose row.
+	local queued, problem = lane.events.Page:Put(page, "Normal", page, tick, snapshot)
+	if not queued then
+		assert(problem and problem.code == "QueueFull", problem and problem.message)
+	end
+end
+```
+
+Size each page to fit one packet on its channel and leave room in both shared
+limits for other lanes. If temporary pressure returns `QueueFull`, skip that
+sample and submit the current full page on the next update. A page that exceeds
+the packet limit needs smaller pages.
+
+The `Page` event must be declared as a State event, and `snapshot` must contain
+the whole current page. The `page` Put key is sender-local, so the payload's
+`pageId` identifies the received page. On receipt, ignore an older page tick,
+then replace that page in the client's view, removing IDs omitted from the new
+snapshot. If using patches instead, represent deletions explicitly and define
+how lost or overwritten patches are repaired. If page membership is reshuffled,
+include a layout generation and reconcile all pages for the new generation. If
+the audience changes, seed current full pages for the new lane.
+
+Use FIFO `Batch` when records must stay distinct. It preserves accepted order
+within each channel. `QueueFull` refuses a row that exceeds the count or that
+channel's packet limit. Its terminal `Flush` reports local handoffs and does not
+retry. See the [State contract](../docs/reference.md#latest-unsent-state) and
+[FIFO contract](../docs/reference.md#explicit-fifo-batches).
+
+### Visual proxy payloads
+
+For a flat visual proxy, quantized XYZ plus cyclic yaw can fit more poses in
+one State flush. A portable fixture encoded 32 poses with a u16 entity ID, u32
+tick and f64 sample time per pose. With XYZ on a 0.25-stud grid and one byte
+for yaw, all 32 fit in an 835-byte Relay packet. Compact CFrame on the same
+grid needed 871 bytes for the first 28 and 127 bytes for the last four.
+These are Relay buffer sizes. Keep full orientation where grade or bank
+matters and check the visible error in the target scene.
+
+### Visual playback
+
+Interpolation needs an authoritative sample time in the payload; the example's
+tick provides ordering only. With two dropped samples, the fixture had 47, 14,
+and 5 bracket misses at 100, 150, and 250 ms playback delay. Packet loss creates
+gaps; added delay reduces unbracketed samples but makes stops appear later. Keep
+playback visual, with physics and authority on the game server.
+The [ordered stream example](../docs/reference.md#scheduled-ordered-streams)
+shows timestamped interpolation.
 
 ### Readiness and audience changes
 

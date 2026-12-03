@@ -361,6 +361,9 @@ assert(client.includes("Active = true"), "set presence map must compile to membe
 assert(contracts.includes("Enum.Material.Wood"), "native enum values must stay Roblox EnumItems");
 for (const emitted of ["client:RefreshReadiness(true)", "client:RefreshReadiness()"])
 	assert(contracts.includes(emitted), emitted);
+for (const emitted of ["client.events.Trailing:Send(7, nil)", "client.events.Trailing:Send(7, false)",
+	"server:GetDiagnostics()", "client:GetDiagnostics()", "endpoints[60001]", ".entries[1]"])
+	assert(contracts.includes(emitted), emitted);
 assert(fs.existsSync(path.join(project, "out/Network.luau")), "Luau bridge must be copied by rbxtsc");
 checkProjectCheckBoundaries();
 

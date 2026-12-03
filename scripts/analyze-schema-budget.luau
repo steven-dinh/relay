@@ -1,8 +1,8 @@
 local process = require("@lune/process")
-local serde = require("@lune/serde")
 local Definition = require("../src/Definition")
 local Budget = require("./analyze-schema-budget-core")
 local Paths = require("./tooling/Paths")
+local ResultJson = require("./tooling/ResultJson")
 
 local USAGE = "Usage: lune run scripts/analyze-schema-budget.luau <spec.luau> <workload.luau> [--json] [--max-bytes-per-second <number>]"
 
@@ -42,6 +42,7 @@ local function sortedDiagnostics(diagnostics)
 end
 
 local function rangeText(value)
+	if value.minimum == "Unavailable" then return "Unavailable" end
 	return tostring(value.minimum) .. ".." .. tostring(value.maximum)
 end
 
@@ -59,6 +60,14 @@ local function printReadable(report, result)
 		print("  recipient-weighted payload bytes/s: " .. rangeText(endpoint.payloadBytesPerSecond)
 			.. "; Relay buffer bytes/s: " .. rangeText(endpoint.relayBufferBytesPerSecond)
 			.. "; Roblox-encoded bytes: Unknown")
+	end
+	for _, direction in { "ClientToServer", "ServerToClient" } do
+		local resultForDirection = result.byDirection[direction]
+		local label = if direction == "ClientToServer" then "Client-to-server" else "Server-to-client"
+		local unknown = if #resultForDirection.unknownEndpoints > 0
+			then " (Unknown contributors: " .. table.concat(resultForDirection.unknownEndpoints, ", ") .. ")" else ""
+		print(label .. " modeled Relay buffer bytes/s: "
+			.. rangeText(resultForDirection.relayBufferBytesPerSecond) .. unknown)
 	end
 	print("Aggregate payload bytes/s: " .. rangeText(result.aggregate.payloadBytesPerSecond))
 	print("Aggregate modeled Relay buffer bytes/s: " .. rangeText(result.aggregate.relayBufferBytesPerSecond)
@@ -145,16 +154,15 @@ end
 sortedDiagnostics(diagnostics)
 local success = #diagnostics == 0
 if json then
-	local encoded = serde.encode("json", {
+	print(ResultJson.budget({
 		schemaVersion = 1,
 		success = success,
 		source = specPath,
 		workload = workloadPath,
 		definition = definition,
 		results = result,
-	})
-	local encodedDiagnostics = if #diagnostics == 0 then "[]" else serde.encode("json", diagnostics)
-	print(string.sub(encoded, 1, -2) .. ",\"diagnostics\":" .. encodedDiagnostics .. "}")
+		diagnostics = diagnostics,
+	}))
 else
 	if definition ~= nil and result ~= nil then
 		printReadable(definition, result)

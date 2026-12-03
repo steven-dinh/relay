@@ -174,7 +174,8 @@ local function showProject(resetScroll)
     historySelector.Text = "Forget project"
     if #projects == 0 then
         selector.Text = "No captured projects"
-        setPanelText(importNotice or "Import the JSON result of a Relay Tools command to open a project.\n"
+        setPanelText(importNotice or "Import scripts/relay-tools.luau check --project ... --json.\n"
+            .. "Standalone schema-compatibility.luau ... --json uses a different format.\n"
             .. "CLI analysis is captured evidence. Studio semantic evaluation is unavailable.\n"
             .. "Use the native Luau editor for static feedback and Sessions for opt-in Play diagnostics.", resetScroll)
         return

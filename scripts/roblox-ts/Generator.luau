@@ -296,6 +296,7 @@ local function sessionType(compiled, side)
 	local events = endpointMap(compiled.events, side, side .. " events", eventType)
 	local requests = endpointMap(compiled.requests, side, side .. " requests", requestType)
 	return "{ readonly events: " .. events .. "; readonly requests: " .. requests ..
+		"; GetDiagnostics(): " .. (if side == "server" then "ServerDiagnostics" else "ClientDiagnostics") ..
 		"; Start(): LuaTuple<[boolean, RelayError | undefined]>; Destroy(): void"
 		.. (if side == "client" then "; RefreshReadiness(forceChallenge?: boolean): LuaTuple<[boolean, RelayError | undefined]>" else "") .. " }"
 end
@@ -316,6 +317,47 @@ local function generateDefinition(definition)
 		"export interface InboundFairness { readonly maxPeers: number; readonly reserve: EndpointRate }",
 		"export interface InboundRate { readonly perPlayer: EndpointRate; readonly aggregate: EndpointRate; readonly endpoints?: ReadonlyMap<number, EndpointRate>; readonly bytes?: { readonly perPlayer: EndpointRate; readonly aggregate: EndpointRate }; readonly fairness?: InboundFairness }",
 		"export interface SessionDiagnosticsOptions { readonly traffic?: boolean; readonly reports?: boolean }",
+		-- Keep these consumer snapshot types aligned with the exported types in src/init.luau.
+		"export type SessionState = \"Created\" | \"Starting\" | \"Started\" | \"Disconnected\" | \"Destroyed\";",
+		"export type DiagnosticChannel = \"Reliable\" | \"Unreliable\";",
+		"export interface EventCounters { " ..
+			"readonly noListener: number; readonly busy: number; readonly invalidPayload: number; readonly stale: number; " ..
+			"readonly dispatched: number; readonly endpointRate: number; readonly handlerErrors: number; " ..
+			"readonly sendHandoffs: number; readonly broadcastHandoffs: number; readonly transportFailures: number }",
+		"export interface DiagnosticCounters extends EventCounters { " ..
+			"readonly received: number; readonly ineligible: number; readonly perPlayerRate: number; readonly aggregateRate: number; " ..
+			"readonly perPlayerBytes: number; readonly aggregateBytes: number; readonly invalidEndpoint: number; " ..
+			"readonly wrongChannel: number; readonly transportLosses: number; readonly outboundByteRejected: number; " ..
+			"readonly outboundBytesCharged: number }",
+		"export interface TrafficCounters { " ..
+			"readonly submittedRecords: number; readonly submittedBytes: number; readonly sentPackets: number; " ..
+			"readonly sentRecords: number; readonly sentBytes: number; readonly sentRecipientBytes: number; " ..
+			"readonly receivedPackets: number; readonly receivedBytes: number; readonly validatedRecords: number; " ..
+			"readonly validatedBytes: number; readonly unmeasuredPackets: number }",
+		"export interface TrafficChannels { readonly Reliable: TrafficCounters; readonly Unreliable: TrafficCounters }",
+		"export interface EndpointTraffic { readonly id: number; readonly name: string; readonly kind: \"Event\" | \"Request\"; readonly channels: TrafficChannels }",
+		"export interface TrafficDiagnostics { readonly channels: TrafficChannels; readonly endpoints: { readonly [id: number]: EndpointTraffic | undefined } }",
+		"export type DiagnosticReportReason = \"PerPlayerRateLimited\" | \"AggregateRateLimited\" | " ..
+			"\"EndpointRateLimited\" | \"PerPlayerByteLimited\" | \"AggregateByteLimited\" | \"InvalidEndpoint\" | " ..
+			"\"WrongChannel\" | \"Ineligible\" | \"NoListener\" | \"Busy\" | \"InvalidPayload\" | \"Stale\" | " ..
+			"\"TransportFailure\" | \"TransportLoss\" | \"HandlerError\" | \"QueueFull\" | \"QueueLimit\" | " ..
+			"\"QueueBusy\" | \"OutboundRateLimited\" | \"QueueClosed\";",
+		"export interface DiagnosticReportEntry { readonly reason: DiagnosticReportReason; readonly endpointId?: number; readonly channel?: DiagnosticChannel; readonly count: number; readonly sequence: number }",
+		"export interface DiagnosticReports { readonly capacity: number; readonly total: number; readonly entries: ReadonlyArray<DiagnosticReportEntry | undefined> }",
+		"export interface ClientStartFailure { " ..
+			"readonly stage: \"Root\" | \"Definition\" | \"Reliable\" | \"Unreliable\" | \"DescriptorVerification\" | " ..
+			"\"OrderedInitialization\" | \"Activation\"; readonly code: \"AlreadyStarted\" | " ..
+			"\"RemoteOwnershipConflict\" | \"StartupTimeout\" | \"DefinitionMismatch\" | \"TransportFailure\"; " ..
+			"readonly descriptorMismatch?: { readonly expectedBytes: number; readonly observedBytes?: number; " ..
+			"readonly observedBytesCapped: boolean; readonly firstDifferenceByte?: number } }",
+		"interface DiagnosticSnapshot { readonly state: SessionState; readonly counterLimit: number; readonly inFlight: number; " ..
+			"readonly counters: DiagnosticCounters; readonly events: { readonly [name: string]: EventCounters | undefined }; " ..
+			"readonly traffic?: TrafficDiagnostics; readonly reports?: DiagnosticReports }",
+		"export interface ServerDiagnostics extends DiagnosticSnapshot { readonly side: \"Server\"; " ..
+			"readonly inboundRate: InboundRate; readonly outboundBytes?: EndpointRate; " ..
+			"readonly handlerLimits: { readonly perPlayerEndpoint: number; readonly perPlayer: number; readonly global: number } }",
+		"export interface ClientDiagnostics extends DiagnosticSnapshot { readonly side: \"Client\"; " ..
+			"readonly handlerLimits: { readonly perEndpoint: number }; readonly lastStartFailure?: ClientStartFailure }",
 		"export interface ServerOptions { readonly inboundRate: InboundRate; readonly instanceRoot"
 			.. (if compiled.hasReferences then ": Instance" else "?: never") .. "; readonly diagnostics?: SessionDiagnosticsOptions; readonly namespace?: string }",
 		"export interface ClientOptions { readonly startupTimeoutSeconds: number; readonly diagnostics?: SessionDiagnosticsOptions; readonly namespace?: string }",

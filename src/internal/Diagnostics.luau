@@ -100,14 +100,6 @@ local function zeroCounters(names)
     return counters
 end
 
-local function copyCounters(source, names)
-    local copy = {}
-    for _, name in names do
-        copy[name] = source[name]
-    end
-    return table.freeze(copy)
-end
-
 local function copyTraffic(traffic)
     local channels = {}
     for channel, row in traffic.channels do
@@ -459,7 +451,7 @@ end
 local function snapshot(diagnostics, state, inFlight)
     local events = {}
     for name, row in diagnostics.events do
-        events[name] = copyCounters(row, EVENT_COUNTERS)
+        events[name] = table.freeze(table.clone(row))
     end
 
     local result = {
@@ -470,7 +462,7 @@ local function snapshot(diagnostics, state, inFlight)
         inboundRate = diagnostics.inboundRate,
         outboundBytes = diagnostics.outboundBytes,
         handlerLimits = diagnostics.handlerLimits,
-        counters = copyCounters(diagnostics.counters, SESSION_COUNTERS),
+        counters = table.freeze(table.clone(diagnostics.counters)),
         events = table.freeze(events),
     }
     if diagnostics.traffic ~= nil then

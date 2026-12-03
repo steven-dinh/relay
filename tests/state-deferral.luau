@@ -792,4 +792,85 @@ do
 	server:Destroy()
 end
 
+-- Both packet limits can skip an earlier row that does not fit and still admit a later row.
+do
+	local scope = roblox.Instance.new("Folder")
+	scope.Parent = require("./support/NativeCodec").World
+	local part = roblox.Instance.new("Part")
+	part.Parent = scope
+	local definition = assert(Definition.define({ name = "IndependentStateFit", version = 1,
+		outboundBytes = { capacity = 750, refillPerSecond = 1_000 },
+		events = {
+			Drain = { id = 1, direction = "ServerToClient",
+				fields = { { name = "text", type = "string", maximumBytes = 740 } } },
+			Refs = { id = 2, direction = "ServerToClient", queue = "State", fields = {
+				{ name = "parts", type = "array", maximumLength = 16, element = { type = "Instance", className = "BasePart" } },
+			} },
+			Value = { id = 3, direction = "ServerToClient", queue = "State", fields = { { name = "v", type = "u8" } } },
+			Text = { id = 4, direction = "ServerToClient", queue = "State", delivery = "Unreliable",
+				fields = { { name = "s", type = "string", maximumBytes = 600 } } },
+		},
+	}))
+	local runtime = ServerRuntime.new()
+	local players = {}
+	for i = 1, 9 do players[i] = runtime:addPlayer() end
+	local options = serverOptions()
+	options.instanceRoot = scope
+	local server = assert(runtime.server.create(definition, options))
+	assert(server:Start())
+	for i = 1, 2 do assert(server.events.Drain:Send(players[i], string.rep("d", 730))) end
+	local state = assert(server:CreateState(players, 0.02, { deferOutbound = true, progress = "Independent" }))
+	assert(state.events.Refs:Put(1, "High", table.create(16, part)))
+	assert(state.events.Refs:Put(2, "Normal", { part }))
+	for key = 1, 3 do assert(state.events.Value:Put(key, "Low", key)) end
+	assert(state.events.Text:Put(1, "High", string.rep("a", 500)))
+	assert(state.events.Text:Put(2, "Normal", string.rep("b", 500)))
+	assert(state.events.Text:Put(3, "Low", "c"))
+	local charged = server:GetDiagnostics().counters.outboundBytesCharged
+	local ok, reason, report = state:Flush()
+	assert(not ok and reason.code == "OutboundRateLimited" and report.selected == 6 and report.remaining == 8
+		and report.logicalHandoffs == 42 and report.recipients[1].remaining == 8 and report.recipients[3].remaining == 2)
+	local firstReliable, firstUnreliable = runtime.fires[3], runtime.fires[4]
+	assert(firstReliable.values.n == 18 and buffer.len(firstReliable.values[2]) == 46
+		and buffer.len(firstUnreliable.values[2]) == 518
+		and server:GetDiagnostics().counters.outboundBytesCharged == charged + 7 * (46 + 16 * 8 + 518),
+		"seven affordable recipients get both fitting packets including the lower-priority plain rows")
+	assert(math.abs(runtime.timers[#runtime.timers].deadline - 0.473) < 1e-9,
+		"retry sizes the skipped reference and text for peers that already made progress")
+	runtime:removePlayer(players[2])
+	assert(state.events.Text:Put(2, "Normal", "new"))
+	local recipients = state:GetStatus().recipients
+	assert(#recipients == 8 and recipients[1].remaining == 8 and recipients[2].player == players[3]
+		and recipients[2].remaining == 2)
+	runtime:advance(0.0199)
+	assert(#runtime.fires == 16)
+	runtime:advance(0.0002)
+	assert(#runtime.fires == 30 and state:GetStatus().lastFlush.report.logicalHandoffs == 14
+		and decodeState(runtime.fires[18].values[2], definition) == "new"
+		and server:GetDiagnostics().counters.outboundBytesCharged == charged + 7 * (692 + 34),
+		"only the seven affordable peers receive the skipped reference and the shortened replacement")
+	runtime:removePlayer(players[4])
+	runtime.players.PlayerRemoving:Fire(players[4])
+	assert(#state:GetStatus().recipients == 7 and state:GetStatus().pendingKeys == 8,
+		"a repeated departure leaves the same seven captured players and the blocker's pending work")
+	runtime:advance(0.6869 - runtime.now)
+	assert(#runtime.fires == 30)
+	runtime:advance(0.0002)
+	assert(#runtime.fires == 32 and runtime.fires[31].player == players[1] and runtime.fires[32].player == players[1]
+		and state:GetStatus().pendingKeys == 1 and state:GetStatus().lastFlush.report.selected == 7,
+		"the remaining recipient pays for its own 702-byte selection as soon as it can afford both channels")
+	runtime:advance(0.02)
+	runtime:advance(0.02)
+	assert(#runtime.fires == 33 and state:GetStatus().pendingKeys == 0 and runtime:activeTimers() == 0
+		and runtime.fires[33].values[3] == part
+		and server:GetDiagnostics().counters.outboundBytesCharged == charged + 7 * (692 + 34) + 702 + 21,
+		"the reference that did not fit the last recipient's first packet is charged and handed off once")
+	for _, index in { 3, 5, 6, 7, 8, 9 } do runtime:removePlayer(players[index]) end
+	assert(state:GetStatus().state == "Open" and state:GetStatus().recipients[1].player == players[1])
+	runtime:removePlayer(players[1])
+	assert(state:GetStatus().state == "Destroyed" and #state:GetStatus().recipients == 0)
+	server:Destroy()
+	scope:Destroy()
+end
+
 print("PASS Relay.StateDeferral bounded retries, expiry, replacement and cleanup")

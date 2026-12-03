@@ -219,6 +219,15 @@ local function normalizeNode(node, value)
         local count = denseArrayCount(node, value)
         if count == nil then return false end
         local normalized = table.create(count)
+        if node.element.type == "boolean" then
+            local normalize = node.element.normalize
+            for index = 1, count do
+                local flag = normalize(value[index])
+                if flag == nil then return false end
+                normalized[index] = flag
+            end
+            return true, normalized, node.countBytes + count * node.element.minimum
+        end
         local bytes = node.countBytes
         for index = 1, count do
             local valid, childValue, childBytes = normalizeNode(node.element, rawget(value, index))
@@ -244,25 +253,21 @@ local function normalizeNode(node, value)
     elseif shapeType == "map" then
         if type(value) ~= "table" or getmetatable(value) ~= nil then return false end
         local count = 0
-        local key = next(value)
-        while key ~= nil do
+        for _ in value do
             count += 1
             if count > node.maximumLength then return false end
-            key = next(value, key)
         end
 
         local normalized = {}
         if count < node.minimumLength then return false end
         local bytes = node.countBytes
-        key = next(value)
-        while key ~= nil do
+        for key, entry in value do
             local validKey, normalizedKey, keyBytes = normalizeNode(node.key, key)
             if not validKey or rawget(normalized, normalizedKey) ~= nil then return false end
-            local validValue, normalizedValue, valueBytes = normalizeNode(node.value, rawget(value, key))
+            local validValue, normalizedValue, valueBytes = normalizeNode(node.value, entry)
             if not validValue then return false end
             normalized[normalizedKey] = normalizedValue
             bytes += keyBytes + valueBytes
-            key = next(value, key)
         end
         return true, normalized, bytes
     elseif shapeType == "enum" then
@@ -696,12 +701,11 @@ local function writeNode(node, value, output, offset)
     elseif shapeType == "map" then
         local countOffset = offset
         offset += node.countBytes
-        local count, key = 0, next(value)
-        while key ~= nil do
+        local count = 0
+        for key, entry in value do
             count += 1
             offset = writeNode(node.key, key, output, offset)
-            offset = writeNode(node.value, rawget(value, key), output, offset)
-            key = next(value, key)
+            offset = writeNode(node.value, entry, output, offset)
         end
         LengthBounds.write(output, countOffset, count, node.minimumLength, node.countBytes)
         return offset

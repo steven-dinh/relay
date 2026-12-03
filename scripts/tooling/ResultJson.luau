@@ -36,6 +36,14 @@ local function compatibleSchema(value)
 	return object(value, { endpoints = compiled })
 end
 
+local function budgetDirection(value)
+	return object(value, { unknownEndpoints = array })
+end
+
+local function budgetDirections(value)
+	return object(value, { ClientToServer = budgetDirection, ServerToClient = budgetDirection })
+end
+
 local function changes(values)
 	return mapArray(values, function(change)
 		local encode = if string.match(change.path, "%.fields$") then function(fields)
@@ -47,10 +55,19 @@ end
 
 local compatibilityFields = { changes = changes, before = compatibleSchema, after = compatibleSchema, diagnostics = array }
 
+local function budgetResults(value)
+	return object(value, { byDirection = budgetDirections })
+end
+
+local function budgetReport(value)
+	return object(value, { results = budgetResults, diagnostics = array })
+end
+
 local dataFields = {
 	check = { project = project },
 	["ts-check"] = { project = project },
 	compat = compatibilityFields,
+	budget = { byDirection = budgetDirections },
 	tests = { cases = array },
 	typescriptCompiler = { sourceFiles = array, configFiles = array, outputs = array, diagnostics = array, unsupported = array },
 }
@@ -68,4 +85,5 @@ local function worker(value)
 end
 
 return table.freeze({ result = result, worker = worker,
-	compatibility = function(value) return object(value, compatibilityFields) end })
+	compatibility = function(value) return object(value, compatibilityFields) end,
+	budget = budgetReport })

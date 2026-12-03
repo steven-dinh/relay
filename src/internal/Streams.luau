@@ -170,6 +170,7 @@ local function sameReferences(left, right)
 	return true
 end
 
+@native
 local function sameSnapshot(record, left, right)
 	if left == nil or right == nil then return false end
 	if left == right then return true end

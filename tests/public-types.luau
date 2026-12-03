@@ -696,16 +696,23 @@ local quickstartSourcemap = exec("rojo", {
 })
 assert(quickstartSourcemap.ok,
     `quickstart sourcemap generation failed\n{quickstartSourcemap.stdout}\n{quickstartSourcemap.stderr}`)
+local quickstartNegative = TEMP_ROOT .. "/quickstart-negative.client.luau"
+fs.writeFile(quickstartNegative, fs.readFile("examples/quickstart/Client.client.luau")
+    .. '\nclient.events.Ping:Send("wrong")\n')
 local quickstartResult = exec("luau-lsp", {
     "analyze", "--platform=roblox", "--flag:LuauSolverV2=true", "--flag:LuauDontBlockRefinementUnconditionally=false",
     "--definitions", "@roblox=../../" .. DEFINITIONS_PATH,
     "--sourcemap", "../../" .. quickstartSourcemapPath,
     "../../src/init.luau", "../../src/Schema.luau", "Definition.luau", "Server.server.luau", "Client.client.luau",
+    "../../" .. quickstartNegative,
 }, process.cwd .. "/examples/quickstart")
 local quickstartOutput = quickstartResult.stdout .. "\n" .. quickstartResult.stderr
-assert(quickstartResult.ok, `quickstart scripts failed\n{quickstartOutput}`)
 assertNoCrash(quickstartOutput, quickstartProjectPath)
-assert(#diagnostics(quickstartOutput) == 0, `quickstart scripts produced diagnostics\n{quickstartOutput}`)
+local quickstartIssues = diagnostics(quickstartOutput)
+assert(quickstartResult.code == 1 and #quickstartIssues == 1 and quickstartIssues[1].kind == "TypeError"
+    and string.sub(quickstartIssues[1].path, -#quickstartNegative) == quickstartNegative
+    and string.find(quickstartIssues[1].text, "Expected this to be 'number', but got 'string'", 1, true),
+    `only the mistyped quickstart Ping should fail\n{quickstartOutput}`)
 
 -- The site reuses these strict, solver-checked scripts. Check the snippets,
 -- local navigation, and reference anchors.

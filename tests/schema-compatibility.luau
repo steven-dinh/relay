@@ -261,6 +261,32 @@ assert(integratedText.code == 1 and string.find(integratedText.stdout, "Input (#
 	and string.find(integratedText.stdout, "00ff0a", 1, true) and string.find(integratedText.stdout, "café", 1, true),
 	"integrated compat text identifies the endpoint and field and shows the original enum values")
 
+local migrationRoot = workspace.artifacts .. "/release-workflow"
+local frozenRoot, copiedRoot, candidateRoot = migrationRoot .. "/baseline-v0_3_1",
+	migrationRoot .. "/copied", migrationRoot .. "/candidate"
+fs.writeDir(frozenRoot)
+fs.writeDir(copiedRoot)
+fs.writeDir(candidateRoot)
+local migrationPrefix = 'local s = require("../../../../../../src/Schema")\n'
+local function importedSpec(boundsPath)
+	return migrationPrefix .. 'local count = require("' .. boundsPath .. '")\nreturn { name = "Migration", version = 1, '
+		.. 'events = { State = s.serverToClient(1, s.fields({ count = count })) } }'
+end
+local frozenSpec, currentSpec, copiedSpec = frozenRoot .. "/Spec.luau",
+	candidateRoot .. "/Spec.luau", copiedRoot .. "/Spec.luau"
+fs.writeFile(frozenRoot .. "/Bounds.luau", migrationPrefix .. "return s.u8()")
+fs.writeFile(frozenSpec, importedSpec("./Bounds"))
+fs.writeFile(candidateRoot .. "/Bounds.luau", migrationPrefix .. "return s.u16()")
+fs.writeFile(currentSpec, importedSpec("./Bounds"))
+fs.writeFile(copiedSpec, importedSpec("../candidate/Bounds"))
+local staleBaselineResult, staleBaseline = compare(copiedSpec, currentSpec)
+assert(staleBaselineResult.code == 0 and staleBaseline.descriptorEqual,
+	"a copied schema entry that imports the live helper can hide a released schema change")
+local frozenBaselineResult, frozenBaseline = compare(frozenSpec, currentSpec)
+assert(frozenBaselineResult.code == 1 and not frozenBaseline.descriptorEqual
+	and hasPath(frozenBaseline, "endpoints[1].fields[1].maximum"),
+	"a complete release-frozen import tree exposes the changed bound")
+
 local tailSchema = [[
 local s = require("@relay/schema")
 return { name = "Tail", version = 1, events = {

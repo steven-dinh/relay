@@ -93,6 +93,16 @@ local function format(report, diagnostics, label, failures, maximumBytes)
     local reports = diagnostics.reports
     add("Live summary: " .. (if reports == nil then "rejection reports disabled"
         else "rejection reports total=" .. safeNumber(reports.total)))
+    if reports == nil then
+        add("Rejection reports disabled; session and event scalar counters remain available.")
+    else
+        add(string.format("Rejection reports (latest %s of %s):", safeNumber(#reports.entries), safeNumber(reports.total)))
+        for _, entry in reports.entries do
+            local endpoint = if entry.endpointId == nil then "session" else "#" .. safeNumber(entry.endpointId)
+            local channel = if entry.channel == nil then "" else " / " .. entry.channel
+            if not add(string.format("  %s%s %s x%s", endpoint, channel, entry.reason, safeNumber(entry.count))) then break end
+        end
+    end
     local failureValues = {}
     for _, code in FAILURE_CODES do
         local count = failures[code]
@@ -197,17 +207,6 @@ local function format(report, diagnostics, label, failures, maximumBytes)
                         endpoint.name, channel, table.concat(values, ", "))) then break end
                 end
             end
-        end
-    end
-
-    if reports == nil then
-        add("Rejection reports disabled; session and event scalar counters remain available.")
-    else
-        add(string.format("Rejection reports (latest %s of %s):", safeNumber(#reports.entries), safeNumber(reports.total)))
-        for _, entry in reports.entries do
-            local endpoint = if entry.endpointId == nil then "session" else "#" .. safeNumber(entry.endpointId)
-            local channel = if entry.channel == nil then "" else " / " .. entry.channel
-            if not add(string.format("  %s%s %s x%s", endpoint, channel, entry.reason, safeNumber(entry.count))) then break end
         end
     end
 

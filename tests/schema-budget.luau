@@ -94,15 +94,68 @@ assert(rows["requests.Inspect"].direction == "ClientToServer"
 	and rows["requests.Inspect"].relayBufferBytesPerSecond.minimum == 384,
 	"RPC bodies are summed with one 44-byte envelope on each leg")
 
+local missingEnvelopeReport = table.clone(report)
+missingEnvelopeReport.limits = table.clone(report.limits)
+missingEnvelopeReport.limits.rpcEnvelopeBytes = math.huge
+local missingEnvelope, missingEnvelopeDiagnostics = Budget.analyze(missingEnvelopeReport, input)
+assert(missingEnvelope ~= nil and #missingEnvelopeDiagnostics == 0
+	and missingEnvelope.byDirection.ClientToServer.relayBufferBytesPerSecond.maximum == "Unknown"
+	and missingEnvelope.byDirection.ServerToClient.relayBufferBytesPerSecond.maximum == "Unknown"
+	and missingEnvelope.byDirection.ClientToServer.unknownEndpoints[1] == "requests.Inspect"
+	and missingEnvelope.byDirection.ServerToClient.unknownEndpoints[1] == "requests.Inspect",
+	"unavailable RPC envelopes keep both directional leg estimates Unknown")
+
 local activeUnknown = workload()
 local unknownResult, unknownDiagnostics = Budget.analyze(report, activeUnknown, 1e100)
 assert(unknownResult ~= nil and unknownResult.aggregate.relayBufferBytesPerSecond.maximum == "Unknown"
 	and unknownResult.budget.status == "unknown" and unknownDiagnostics[1].code == "BudgetUnknown",
 	"active NativeTuple size keeps a CI budget unknown")
+assert(unknownResult.byDirection.ClientToServer.relayBufferBytesPerSecond.maximum ~= "Unknown"
+	and unknownResult.byDirection.ServerToClient.relayBufferBytesPerSecond.maximum == "Unknown"
+	and unknownResult.byDirection.ServerToClient.unknownEndpoints[1] == "events.Native",
+	"unknown event size affects only its active direction and names its contributor")
 assert(result.aggregate.payloadBytesPerSecond.minimum == 147 and result.aggregate.payloadBytesPerSecond.maximum == 155
 	and result.aggregate.relayBufferBytesPerSecond.minimum == 527
 	and result.aggregate.relayBufferBytesPerSecond.maximum == 535,
 	"literal aggregate bounds include fanout, RPC envelopes, ordered frames, and queue records exactly once")
+local clientToServer = result.byDirection.ClientToServer.relayBufferBytesPerSecond
+local serverToClient = result.byDirection.ServerToClient.relayBufferBytesPerSecond
+assert(clientToServer.minimum + serverToClient.minimum == result.aggregate.relayBufferBytesPerSecond.minimum
+	and clientToServer.maximum + serverToClient.maximum == result.aggregate.relayBufferBytesPerSecond.maximum
+	and #result.byDirection.ClientToServer.unknownEndpoints == 0
+	and #result.byDirection.ServerToClient.unknownEndpoints == 0,
+	"direction totals split events and both RPC legs while preserving the aggregate")
+
+local function directionalRpc(direction)
+	local rpcToken, rpcDefinition = Definition.define({
+		name = "DirectionalRpc",
+		version = 1,
+		events = {},
+		requests = {
+			Lookup = Schema.request(1, Schema.fields({ key = Schema.array(Schema.u8(), 1, 1) }),
+				Schema.struct({ result = Schema.array(Schema.u16(), 4, 4) }), { direction = direction }),
+		},
+	})
+	assert(rpcToken ~= nil, rpcDefinition and rpcDefinition.message or "directional RPC must compile")
+	local rpcReport = assert(Definition.inspect(rpcToken))
+	local rpcResult, rpcIssues = Budget.analyze(rpcReport, {
+		events = {},
+		requests = { Lookup = { callsPerSecond = 2, recipients = 1 } },
+	})
+	assert(rpcResult ~= nil and #rpcIssues == 0, "directional RPC workload must be valid")
+	return rpcResult
+end
+
+local clientInitiatedRpc = directionalRpc("ClientToServer")
+local serverInitiatedRpc = directionalRpc("ServerToClient")
+local clientRpcRate = clientInitiatedRpc.byDirection.ClientToServer.relayBufferBytesPerSecond
+local clientRpcResponseRate = clientInitiatedRpc.byDirection.ServerToClient.relayBufferBytesPerSecond
+assert(clientRpcRate.minimum ~= clientRpcResponseRate.minimum
+	and clientRpcRate.minimum == serverInitiatedRpc.byDirection.ServerToClient.relayBufferBytesPerSecond.minimum
+	and clientRpcResponseRate.minimum == serverInitiatedRpc.byDirection.ClientToServer.relayBufferBytesPerSecond.minimum
+	and clientInitiatedRpc.aggregate.relayBufferBytesPerSecond.minimum
+		== serverInitiatedRpc.aggregate.relayBufferBytesPerSecond.minimum,
+	"asymmetric RPC request and response rates follow their actual leg directions")
 local exactMaximum = result.aggregate.relayBufferBytesPerSecond.maximum
 local equalBudget, equalDiagnostics = Budget.analyze(report, input, exactMaximum)
 assert(equalBudget.budget.status == "passed" and #equalDiagnostics == 0, "budget limit is inclusive")
@@ -186,9 +239,22 @@ assert(example.ok and exampleReport.schemaVersion == 1 and exampleReport.success
 assert(exampleReport.results.endpoints["events.NearbyState"].relayBufferBytes.maximum == 14
 	and exampleReport.results.endpoints["events.InventoryDelta"].payloadBytes.minimum == 6,
 	"documented example exercises ordered and queued inspected models")
+local exampleClientToServer = exampleReport.results.byDirection.ClientToServer.relayBufferBytesPerSecond
+local exampleServerToClient = exampleReport.results.byDirection.ServerToClient.relayBufferBytesPerSecond
+assert(math.abs(exampleClientToServer.minimum - 153.8) < 1e-9
+	and math.abs(exampleClientToServer.maximum - 201.8) < 1e-9
+	and math.abs(exampleServerToClient.minimum - 679.8) < 1e-9
+	and math.abs(exampleServerToClient.maximum - 679.8) < 1e-9,
+	"documented example reports the modeled directional workloads independently")
+assert(string.find(example.stdout, '"unknownEndpoints":[]', 1, true)
+	and math.abs(exampleClientToServer.maximum + exampleServerToClient.maximum
+		- exampleReport.results.aggregate.relayBufferBytesPerSecond.maximum) < 1e-9,
+	"standalone JSON emits additive directional totals and explicit empty contributor arrays")
 
 local readable = run({ exampleSpec, exampleWorkload })
-assert(readable.ok and string.find(readable.stdout, "Aggregate modeled Relay buffer bytes/s", 1, true)
+assert(readable.ok and string.find(readable.stdout, "Client-to-server modeled Relay buffer bytes/s", 1, true)
+	and string.find(readable.stdout, "Server-to-client modeled Relay buffer bytes/s", 1, true)
+	and string.find(readable.stdout, "Aggregate modeled Relay buffer bytes/s", 1, true)
 	and string.find(readable.stdout, "Unknown", 1, true), "readable output shows aggregate units and unknown limits")
 local usage, usageReport = json({ "--json" })
 assert(not usage.ok and not usageReport.success and usageReport.diagnostics[1].code == "InvalidArguments"

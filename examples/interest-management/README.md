@@ -64,3 +64,13 @@ claim; it does not acknowledge individual notices. A missed startup claim may
 require `RefreshReadiness()`; a disconnect and reconnect between two samples can
 go unobserved. Deploy the updated shared
 definition on both sides because enabling readiness changes its descriptor.
+
+### Proximity audiences for visual traffic
+
+If visual membership repeatedly changes as sampled distance jitters around one
+edge, use a smaller enter radius and a slightly larger exit radius. This reduces
+audience churn while keeping a visual relevant farther out and delaying some
+first appearances. Keep authorization independent of the radius band, remove
+revoked Players before another handoff, and seed current State when someone
+re-enters. If the outer distance is a hard limit between samples, enforce it at
+the handoff instead of relying on the band.

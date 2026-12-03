@@ -607,8 +607,8 @@ local function range(stats: any, scale: number): string
 	return string.format("%.2f [%.2f..%.2f]", stats.median * scale, stats.min * scale, stats.max * scale)
 end
 
-local function report(id: string, rounds: { any }, caseId: string): any
-	local result = { adapterId = id, caseId = caseId, rankingEligible = false,
+local function report(id: string, rounds: { any }, caseId: string, broadcastMode: string?): any
+	local result = { adapterId = id, caseId = caseId, broadcastMode = broadcastMode, rankingEligible = false,
 		profile = if cpu then "receive-callback+libmp-cpu" elseif profileEnabled then "receive-callback" else "unprofiled",
 		rounds = rounds, summary = Model.aggregate(rounds), sent = 0 }
 	for _, round in rounds do result.sent += round.sent end
@@ -744,7 +744,7 @@ local function run(): any
 			selectCase(caseId)
 			local categoryResults, summaryBroadcastModes = {}, if selected.direction == "ServerToClient" then {} else nil
 			for index, state in sides do
-				local result = report(state.id, measurementsByCase[selectedCaseIndex][index], caseId)
+				local result = report(state.id, measurementsByCase[selectedCaseIndex][index], caseId, state.broadcastMode)
 				table.insert(results, result)
 				table.insert(categoryResults, result)
 				if summaryBroadcastModes ~= nil then summaryBroadcastModes[state.id] = state.broadcastMode end

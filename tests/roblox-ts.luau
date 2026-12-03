@@ -11,8 +11,14 @@ for _, expected in { "ReadonlyMap<", "ReadonlyArray<", "Enum.Material.Plastic", 
 end
 assert(string.find(declaration, "export interface InboundFairness { readonly maxPeers: number; readonly reserve: EndpointRate }", 1, true))
 assert(string.find(declaration, "readonly fairness?: InboundFairness", 1, true))
+assert(string.find(declaration,
+	"export interface TrafficDiagnostics { readonly channels: TrafficChannels; readonly endpoints: { readonly [id: number]: EndpointTraffic | undefined } }",
+	1, true), "traffic endpoints must be a sparse numeric-key map")
 local server = assert(string.match(declaration, "export interface Server ([^\n]+)"))
 local client = assert(string.match(declaration, "export interface Client ([^\n]+)"))
+assert(string.find(server, "; GetDiagnostics(): ServerDiagnostics;", 1, true))
+assert(string.find(client, "; GetDiagnostics(): ClientDiagnostics;", 1, true))
+assert(string.find(declaration, "readonly entries: ReadonlyArray<DiagnosticReportEntry | undefined>", 1, true))
 assert(string.find(server, 'ConnectWithContext(timeoutSeconds: number, handler: (this: void, player: Player, context: { readonly deadline: number; GetState(): "Open" | "DeadlineExceeded" | "Closed" }, arg0: number) => { readonly "owned": boolean; readonly "material": Enum.Material.Plastic | Enum.Material.Wood; readonly "note"?: string }): LuaTuple<[Connection | undefined, RelayError | undefined]>', 1, true))
 assert(not string.find(client, "ConnectWithContext", 1, true))
 assert(string.find(client, "RefreshReadiness(forceChallenge?: boolean): LuaTuple<[boolean, RelayError | undefined]>", 1, true))

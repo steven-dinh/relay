@@ -246,15 +246,29 @@ local function compile(event, mode, compileScalar, context, helpers)
 			local count = if isArray then #value else 0
 			if not isArray then for _ in value do count += 1 end end
 			offset = LengthBounds.write(output, offset, count, node.minimumLength, node.countBytes)
+			if isArray and node.element.type == "boolean" then
+				-- The normalized array is dense, so missing tail elements supply zero padding.
+				for index = 1, count, 8 do
+					local byte = (if value[index] then 1 else 0)
+						+ (if value[index + 1] then 2 else 0)
+						+ (if value[index + 2] then 4 else 0)
+						+ (if value[index + 3] then 8 else 0)
+						+ (if value[index + 4] then 16 else 0)
+						+ (if value[index + 5] then 32 else 0)
+						+ (if value[index + 6] then 64 else 0)
+						+ (if value[index + 7] then 128 else 0)
+					buffer.writeu8(output, offset, byte)
+					offset += 1
+				end
+				return offset
+			end
 			local flag, width = nodeFlagKind(node.element)
 			if flag == "boolean" or flag == "enum" then
 				local maskLength = maskBytes(count * width)
 				local baseBit = 0
 				if isArray then
 					for index = 1, count do
-						local element = value[index]
-						local code = if flag == "boolean" then (if element then 1 else 0) else node.element.ordinals[element]
-						writeBits(output, offset, baseBit, width, code)
+						writeBits(output, offset, baseBit, width, node.element.ordinals[value[index]])
 						baseBit += width
 					end
 				else

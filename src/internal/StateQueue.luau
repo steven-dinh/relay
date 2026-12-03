@@ -103,6 +103,7 @@ local function clearContents(owner, record)
 	if record.recipients ~= nil then
 		for _, recipient in record.recipients do recipient.player = nil end
 		table.clear(record.recipients)
+		record.activeRecipients = 0
 	end
 	if record.keys ~= nil then table.clear(record.keys) end
 	record.pendingKeys = 0
@@ -328,8 +329,8 @@ local function sortSelection(rows)
 	end)
 end
 
-local function selection(rows, limit, bytesOnly)
-	sortSelection(rows)
+local function selection(rows, limit, bytesOnly, presorted)
+	if not presorted then sortSelection(rows) end
 	local capacity = math.min(#rows, MAXIMUM_RECORDS)
 	local selected = if bytesOnly then nil else table.create(capacity)
 	local selectedSlots = if bytesOnly then nil else table.create(capacity)
@@ -375,6 +376,30 @@ local function selectedPacketBytes(record, now, recipientIndex)
 	return reliableBytes + unreliableBytes
 end
 
+local function orderedPendingRows(record, now)
+	local reliable, unreliable = {}, {}
+	for _, slot in record.keys do
+		if slot.body ~= nil and now - slot.firstDirty < MAXIMUM_AGE and slot.pendingRecipients ~= nil then
+			local rows = if slot.delivery == "Reliable" then reliable
+				elseif slot.delivery == "Unreliable" then unreliable else nil
+			if rows ~= nil then rows[#rows + 1] = slot end
+		end
+	end
+	sortSelection(reliable)
+	sortSelection(unreliable)
+	return reliable, unreliable
+end
+
+local function orderedRecipientBytes(rows, filtered, recipientIndex, limit)
+	table.clear(filtered)
+	for _, slot in rows do
+		if slot.pendingRecipients[recipientIndex] == true then filtered[#filtered + 1] = slot end
+	end
+	if #filtered == 0 then return 0 end
+	local _, _, bytes = selection(filtered, limit, true, true)
+	return bytes
+end
+
 local function recipientPendingCount(record, recipientIndex)
 	if record.pendingKeys == 0 then return 0 end
 	local count = 0
@@ -391,9 +416,20 @@ local function retryDeadline(record, owner, bytes, now)
 	if owner.retryAfter == nil then return if record.independent then nil else expiry end
 	if record.independent then
 		local retryDeadline = nil
+		local reliable, unreliable, filtered
+		if record.activeRecipients >= 8 and record.pendingKeys >= 8 then
+			reliable, unreliable = orderedPendingRows(record, now)
+			filtered = {}
+		end
 		for index, recipient in record.recipients do
 			if recipient.player ~= nil then
-				local recipientBytes = selectedPacketBytes(record, now, index)
+				local recipientBytes
+				if filtered == nil then
+					recipientBytes = selectedPacketBytes(record, now, index)
+				else
+					recipientBytes = orderedRecipientBytes(reliable, filtered, index, RELIABLE_LIMIT)
+						+ orderedRecipientBytes(unreliable, filtered, index, UNRELIABLE_LIMIT)
+				end
 				if recipientBytes > 0 then
 					local retryAfter = owner.retryAfter(recipientBytes, recipient.player)
 					if retryAfter ~= nil and finite(retryAfter) and retryAfter >= 0 then
@@ -982,6 +1018,7 @@ local function create(owner, audience, flushAfter, deferOutbound, broadcast, ind
 		owner = owner,
 		audience = if independent then nil else audience,
 		recipients = recipients,
+		activeRecipients = if independent then #audience else nil,
 		flushAfter = flushAfter,
 		deferOutbound = deferOutbound == true,
 		independent = independent == true,
@@ -1082,6 +1119,7 @@ local function prune(owner, player)
 			for recipientIndex, recipient in record.recipients do
 				if recipient.player == player then
 					recipient.player = nil
+					record.activeRecipients -= 1
 					removed = true
 					for _, slot in record.keys do
 						if slot.body ~= nil and slot.pendingRecipients ~= nil
@@ -1094,11 +1132,7 @@ local function prune(owner, player)
 				end
 			end
 			if removed then
-				local activeRecipients = 0
-				for _, recipient in record.recipients do
-					if recipient.player ~= nil then activeRecipients += 1 end
-				end
-				if activeRecipients == 0 then
+				if record.activeRecipients == 0 then
 					if record.deferOutbound then closeLane(record, owner, Definition.error("QueueClosed")) end
 				elseif record.pendingKeys == 0 then
 					cancelTimer(record)

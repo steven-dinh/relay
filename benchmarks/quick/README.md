@@ -68,11 +68,12 @@ BlinkBlox v1.2.1 uses three bounded Float32 fields for Vector3/State positions
 to match Relay's per-component box bounds. Adapter decomposition and Vector3
 reconstruction remain in the measured path; these are public API measurements.
 
-Event categories use one reliable client-to-server message per sender frame,
-identical bounded fixtures, and exact delivery/input checks outside timing.
-Each event category prints a sender-FPS-sorted table, with FPS scale against
-Native and engine send KB/s. RPC sends sequential requests and captures their
-actual replies; its table reports RTT, including public API and scheduling costs.
+One-way event workloads submit their configured message count per sender frame,
+with direction and payload set by the case; exact delivery/input checks run
+outside timing. Round-trip and RPC workloads instead use sequential reply-gated
+loops. RPC captures actual replies, and both report RTT including public API and
+scheduling costs. Each event category prints a sender-FPS-sorted table, with FPS
+scale against Native and engine send KB/s.
 `--category all` returns flat rows grouped in
 category order; each row retains its `caseId`. These local diagnostics remain
 separate from canonical ranking evidence.
@@ -99,7 +100,9 @@ adapter occupies each position equally often within a run. The first adapter
 rotates one position each round and one position across reruns; results print
 only after every round passes. The same Play session and initialized libraries
 are reused, so balanced positions do not remove shared-session or time-varying
-load effects.
+load effects. The rotation balances position, not predecessor: for adapters
+listed as A, B, C, D, each adapter has the same predecessor whenever it is not
+first. The plan does not control carryover across round boundaries.
 
 | `caseId` | Payload category | Work per frame |
 | --- | --- | --- |
@@ -376,12 +379,22 @@ and the values are not a canonical or independent-session ranking. RTT-only
 runs instead sort average request/echo RTT from lowest to highest and show RTT
 average and p95 in milliseconds; RTT is never converted to FPS. `Sent / verified`
 shows the measured messages sent and verified after the run completes.
+S2C rows also retain their resolved `broadcastMode` (`NativeBroadcast` or
+`AdapterFanOut`) in returned and archived data. Other workloads omit that
+field.
 
-`offered msg/s` uses the paced sender interval, so it describes the offered load,
-not the adapter's maximum throughput. `delivery confirmation` measures from the
-start of the measured send window until delivery is acknowledged, using only
-the sender's local clock. C2S ends when the receiver's acknowledgement returns;
-S2C ends when the receiver's acknowledgement reaches the sender. This includes
+For one-way workloads, `offered msg/s` uses the paced sender interval, so it
+describes offered load, not the adapter's maximum throughput. Quick submits a
+fixed number of messages per sender frame rather than at a fixed wall-clock
+rate, so slower frames can produce fewer submissions within a shared time
+window. Round-trip and RPC workloads instead wait for each echo or reply before
+sending the next request. Use a separate fixed-rate study when the comparison
+requires equal planned load, accounting for missed slots, local refusals, and
+deliveries that were not verified.
+`delivery confirmation` measures from the start of the measured send window
+until delivery is acknowledged, using only the sender's local clock. C2S ends
+when the receiver's acknowledgement returns; S2C ends when the receiver's
+acknowledgement reaches the sender. This includes
 the paced window and control-message/scheduling overhead, but excludes deliberate
 quiet waits and full payload verification. It is not pure network latency or
 an exact last-delivery timestamp. The round-trip case reports request/echo RTT

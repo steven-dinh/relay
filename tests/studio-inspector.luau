@@ -56,6 +56,11 @@ assert(staleSchemaView:find("Status: stale", 1, true)
     "Schema view shows a required schema child's effective stale status")
 
 local schemaCheck = Result.new("schema", schemaViewIdentity, "passed", report)
+local equalCompatibilityView = Workspace.render(Result.new("compat", schemaViewIdentity, "passed", {
+    status = "equal", descriptorEqual = true, requiresMatchedDeployment = false, changes = {},
+}), "Schema")
+assert(equalCompatibilityView:find("Changes: none", 1, true),
+    "Schema view keeps equal compatibility results readable")
 local staleCompatibility = Result.new("compat", previousIdentity, "passed", {
     status = "equal", descriptorEqual = true, requiresMatchedDeployment = false, changes = {},
 })
@@ -65,6 +70,45 @@ local staleCompatibilityView = Workspace.render(staleCompatibilityResult, "Schem
 assert(staleCompatibilityView:find("Status: passed", 1, true)
     and staleCompatibilityView:find("compat check: stale (optional)", 1, true),
     "Schema view shows an identity-mismatched optional compatibility child as stale")
+
+local function compatibilityView(before, after)
+    local result = Result.new("compat", schemaViewIdentity, "passed", {
+        status = "changed", descriptorEqual = false, requiresMatchedDeployment = true,
+        changes = { { kind = "changed", path = "endpoints[1].fields[1].maximum", before = before, after = after } },
+    })
+    return Workspace.render(result, "Schema")
+end
+local eightView = compatibilityView(7, 8)
+local nineView = compatibilityView(7, 9)
+assert(eightView:find("maximum | 7 -> 8", 1, true)
+    and nineView:find("maximum | 7 -> 9", 1, true),
+    "Schema view shows the scalar values behind compatibility changes")
+assert(compatibilityView(1, 1 + 2^-52):find("1 -> 1.0000000000000002", 1, true),
+    "adjacent numeric bounds must remain distinct in the comparison")
+local addedValueView = Workspace.render(Result.new("compat", schemaViewIdentity, "passed", {
+    status = "changed", descriptorEqual = false, requiresMatchedDeployment = true,
+    changes = { { kind = "added", path = "endpoints[1].fields[1].optional", after = false } },
+}), "Schema")
+assert(addedValueView:find("added endpoints[1].fields[1].optional | (missing) -> false", 1, true),
+    "Schema view distinguishes a missing side from false")
+local stringValueView = Workspace.render(Result.new("compat", schemaViewIdentity, "passed", {
+    status = "changed", descriptorEqual = false, requiresMatchedDeployment = true,
+    changes = { { kind = "changed", path = "metadata.name", before = "Old\nName", after = "New\tName" } },
+}), "Schema")
+assert(stringValueView:find('"Old\\x0AName" -> "New\\x09Name"', 1, true),
+    "Schema view sanitizes control characters in short string previews")
+local visible = "caf\u{E9}"
+assert(compatibilityView(visible .. "\u{2028}\u{200B}", visible .. "\u{2029}\u{200C}")
+    :find('"' .. visible .. '\\u{2028}\\u{200B}" -> "' .. visible .. '\\u{2029}\\u{200C}"', 1, true),
+    "Schema view distinguishes line separators and invisible Unicode while preserving printable text")
+local complexValueView = Workspace.render(Result.new("compat", schemaViewIdentity, "passed", {
+    status = "changed", descriptorEqual = false, requiresMatchedDeployment = true,
+    changes = { { kind = "changed", path = "endpoints[1]", before = { encoding = "hex", bytes = "0102" },
+        after = { encoding = "hex", bytes = "0304" } } },
+}), "Schema")
+assert(complexValueView:find("changed endpoints[1]", 1, true)
+    and not complexValueView:find("0102", 1, true),
+    "Schema view summarizes structured changes without dumping descriptor data")
 
 local failedCompatibility = Result.new("compat", schemaViewIdentity, "failed", nil)
 local failedCompatibilityResult = Result.aggregate("check", schemaViewIdentity,
@@ -182,8 +226,8 @@ local queueRecord = {
 }
 assert(Structured.validate(queueRecord) and queueFullText:find("QueueFull x1", 1, true)
     and queueScalars["queue.QueueFull"] == 1
-    and not queueLiveText:find("QueueFull x1", 1, true),
-    "bounded v2 live text can omit the rejection while retaining its bounded queue count")
+    and queueLiveText:find("QueueFull x1", 1, true),
+    "bounded v2 live text preserves the rejection reason ahead of verbose endpoint rows")
 local queueDiagnosis = Diagnosis.render(queueRecord, nil)
 assert(queueDiagnosis:find("QueueFull x1", 1, true)
     and queueDiagnosis:find("Queue pressure observed in retained rejection data", 1, true),
@@ -192,6 +236,7 @@ assert(queueDiagnosis:find("QueueFull x1", 1, true)
 local olderQueueRecord = table.clone(queueRecord)
 olderQueueRecord.scalars = table.clone(queueScalars)
 olderQueueRecord.scalars["queue.QueueFull"] = nil
+olderQueueRecord.liveText = string.gsub(queueLiveText, "\n[^\n]*QueueFull x1", "")
 assert(Structured.validate(olderQueueRecord)
     and not Diagnosis.render(olderQueueRecord, nil):find("Queue pressure observed", 1, true),
     "older v2 records without queue scalars remain valid without inventing pressure")
@@ -780,6 +825,11 @@ local importButton = frame:FindFirstChild("ImportReport")
 local viewSelector = frame:FindFirstChild("NextView")
 local capture = Result.new("schema", { projectId = "first", compilerId = "compiler:one", toolingId = "tool:one",
     sourceId = "source:captured", host = "cli", runId = "run:one" }, "passed", report)
+while viewSelector.Text ~= "View: Overview" do viewSelector.Activated:Fire() end
+assert(textBox.Text:find("scripts/relay%-tools%.luau check %-%-project")
+    and textBox.Text:find("schema%-compatibility%.luau.-different format"),
+    "empty project help distinguishes importable project reports from standalone compatibility JSON")
+while viewSelector.Text ~= "View: Sessions" do viewSelector.Activated:Fire() end
 local function importCapture(value)
     local bytes = serde.encode("json", value)
     pluginMock.importFile = { Size = #bytes, GetBinaryContents = function() return bytes end }

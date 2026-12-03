@@ -30,6 +30,36 @@ local function boolean(value)
     return if type(value) == "boolean" then tostring(value) else "Unknown"
 end
 
+-- Unicode 17 non-ASCII controls, format characters, separators and Default_Ignorable_Code_Point.
+local invisibleRanges = {
+    {0x80, 0xA0}, {0xAD, 0xAD}, {0x34F, 0x34F}, {0x600, 0x605}, {0x61C, 0x61C},
+    {0x6DD, 0x6DD}, {0x70F, 0x70F}, {0x890, 0x891}, {0x8E2, 0x8E2}, {0x115F, 0x1160},
+    {0x1680, 0x1680}, {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x2000, 0x200F}, {0x2028, 0x202F},
+    {0x205F, 0x206F}, {0x3000, 0x3000}, {0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF},
+    {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB}, {0x110BD, 0x110BD}, {0x110CD, 0x110CD},
+    {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0000, 0xE0FFF},
+}
+
+local function scalarPreview(value)
+    if finite(value) or type(value) == "boolean" then return tostring(value) end
+    if type(value) == "string" and #value <= 96 and utf8.len(value) ~= nil then
+        local escaped = string.gsub(value, utf8.charpattern, function(char)
+            if char == '"' or char == "\\" then return "\\" .. char end
+            local point = utf8.codepoint(char)
+            if point < 32 or point == 127 then return string.format("\\x%02X", point) end
+            if point >= 128 then
+                for _, range in invisibleRanges do
+                    if point < range[1] then break end
+                    if point <= range[2] then return string.format("\\u{%X}", point) end
+                end
+            end
+            return char
+        end)
+        return '"' .. escaped .. '"'
+    end
+    return nil
+end
+
 local function effectiveStatus(check, result)
     return if Result.isCurrent(check, result) then check.status else "stale"
 end
@@ -154,7 +184,11 @@ local function renderCompatibility(data, add)
             for _, change in data.changes do
                 if plain(change) and type(change.path) == "string"
                     and (change.kind == "added" or change.kind == "removed" or change.kind == "changed") then
-                    if not add(string.format("  %s %s", change.kind, clean(change.path, 512))) then break end
+                    local before = if change.kind == "added" then "(missing)" else scalarPreview(change.before)
+                    local after = if change.kind == "removed" then "(missing)" else scalarPreview(change.after)
+                    local values = if before ~= nil and after ~= nil
+                        then string.format(" | %s -> %s", before, after) else ""
+                    if not add(string.format("  %s %s%s", change.kind, clean(change.path, 512), values)) then break end
                 end
             end
         end

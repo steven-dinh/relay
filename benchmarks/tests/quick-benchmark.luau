@@ -1518,6 +1518,7 @@ local idleClient = quickClient(0.3)
 assert(math.abs(idleClient.rows[1].summary.deliveryConfirmation.median
 	- idleServer.rows[1].summary.deliveryConfirmation.median - 0.3) < 1e-9,
 	"delayed completion must increase confirmation time without inflating call time")
+
 idleClient.failClient()
 idleClient.verify("unexpected quick benchmark delivery")
 quickClient(0, "tiny-steady-c2s", "valid")
@@ -1854,6 +1855,11 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 			"idle profiling failures must invalidate already-returned rows")
 	else
 		assert(begins == 0 and finishes == 0 and wraps == 0 and rows[1].rounds[1].receiveCallbacks == nil)
+	end
+	if not enabled then
+		local archived = serde.decode("json", serde.encode("json", rows))
+		local expectedMode = if selected.direction == "ServerToClient" then "NativeBroadcast" else nil
+		assert(archived[1].broadcastMode == expectedMode, "Quick archive must retain the measured broadcast mode")
 	end
 	return rows
 end

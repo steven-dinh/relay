@@ -44,6 +44,9 @@ return {
 			{ pose = s.compactCFrame(-1, 1, 0.25) }, { color = s.Color3() },
 			{ optional = s.optional(s.u8()) }, { after = s.boolean() }
 		)),
+		Trailing = s.clientToServer(12, s.fields(
+			{ index = s.u8() }, { final = s.optional(s.boolean()) }
+		)),
 		["default"] = s.serverToClient(8, s.fields({ escaped = s.enum("quote\"", "line\n", "nul\0", "slash\\") })),
 		Empty = s.serverToClient(9, s.fields()),
 	},

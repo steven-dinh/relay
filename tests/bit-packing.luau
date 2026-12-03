@@ -252,6 +252,10 @@ do
 			"packed Boolean arrays preserve the following fields across the byte boundary")
 		for index = 1, count do assert(values[index] == flags[index]) end
 	end
+	local tailMask = encodePacket(encode, { false, true, false, true, true, false, true, false, true },
+		{ "B" }, { "Value32" })
+	assert(buffer.readu8(tailMask, 5) == 0x5A and buffer.readu8(tailMask, 6) == 1,
+		"the ninth Boolean starts a new byte with zero high padding")
 	local fullMask = encodePacket(encode, table.create(64, true), { "B" }, { "Value32" })
 	local truncatedMask = copy(fullMask, 3 + 2 + 7)
 	assert(buffer.len(truncatedMask) >= event.minimumEncodedBytes and decode(truncatedMask) == nil,

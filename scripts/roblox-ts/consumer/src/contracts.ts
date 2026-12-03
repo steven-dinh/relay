@@ -15,6 +15,8 @@ export function nativeContracts(client: Client, server: Server, player: Player, 
 	client.events.Native3.Send(values.region, values.region16, values.properties, values.font, values.waypoint,
 		Enum.Material.Wood, new Color3(), values.part);
 	client.events.Formats.Send(buffer.create(1), 0.25, new Vector2(), new Vector3(), new CFrame(), new Color3(), undefined, true);
+	client.events.Trailing.Send(7, undefined);
+	client.events.Trailing.Send(7, false);
 	server.events.Native3.Connect((_player, _region, _region16, _properties, _font, _waypoint, material, _color, part) => {
 		const precise: Enum.Material.Plastic | Enum.Material.Wood = material;
 		const classChecked: BasePart = part;
@@ -31,6 +33,14 @@ export function nativeContracts(client: Client, server: Server, player: Player, 
 	server.events.default.Broadcast("line\n");
 	server.events.default.Broadcast("nul\0");
 	server.events.default.Broadcast("slash\\");
+	const serverDiagnostics = server.GetDiagnostics();
+	const serverSide: "Server" = serverDiagnostics.side;
+	const endpointName: string | undefined = serverDiagnostics.traffic?.endpoints[60001]?.name;
+	print(serverSide, endpointName, serverDiagnostics.reports?.entries[0]?.reason);
+	const clientDiagnostics = client.GetDiagnostics();
+	const startFailure: "Root" | "Definition" | "Reliable" | "Unreliable" | "DescriptorVerification"
+		| "OrderedInitialization" | "Activation" | undefined = clientDiagnostics.lastStartFailure?.stage;
+	print(clientDiagnostics.handlerLimits.perEndpoint, startFailure);
 	const [pending] = server.requests.Confirm.Request(player, 5, { kind: "Text", text: "check" });
 	if (pending) {
 		const result = pending.Await();

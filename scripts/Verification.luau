@@ -81,6 +81,30 @@ local function plan(tests, changed)
 	return { full = full, tests = checks, reasons = reasons }
 end
 
+local function checkTestRegistration(tests, files, manual)
+	local expected, registered, labels = {}, {}, {}
+	for _, path in files do
+		if string.match(path, "^tests/[^/]+%.luau$")
+			or string.match(path, "^benchmarks/tests/[^/]+%.luau$") then
+			expected[path] = true
+		end
+	end
+	for _, test in tests do
+		assert(expected[test.path], `suite not in tracked test inventory: {test.path}`)
+		assert(not registered[test.path], `duplicate test path: {test.path}`)
+		assert(not labels[test.label], `duplicate test label: {test.label}`)
+		assert(not manual[test.path], `test is both automatic and manual: {test.path}`)
+		registered[test.path], labels[test.label] = true, true
+	end
+	for path, reason in manual do
+		assert(expected[path], `stale manual test classification: {path}`)
+		assert(type(reason) == "string" and #reason > 0, `manual test needs a reason: {path}`)
+	end
+	for path in expected do
+		assert(registered[path] or manual[path], `unregistered top-level test: {path}`)
+	end
+end
+
 local function sourceIdentity()
 	local revision = string.match(command("git", { "rev-parse", "HEAD" }), "^%x+")
 	local status = command("git", { "status", "--porcelain=v1", "--untracked-files=all" })
@@ -117,5 +141,6 @@ local function workspace(kind)
 	}
 end
 
-return table.freeze({ plan = plan, changes = changes, parseChanges = parseChanges,
+return table.freeze({ plan = plan, checkTestRegistration = checkTestRegistration,
+	changes = changes, parseChanges = parseChanges,
 	sourceIdentity = sourceIdentity, workspace = workspace })

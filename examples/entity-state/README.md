@@ -25,6 +25,37 @@ client connects before Start and renders its current HUD collection. Neither
 membership nor entity lookup is supplied by the client. Delivery does not depend
 on a streamed Instance.
 
+## Optional streamed presentation
+
+An authorized HUD row can also drive a local label on a streamed model. Give
+each server-owned model an immutable server-authored entity ID, then join the
+client's entity snapshot with the models currently in its streamed visual
+folder. Treat the ID as a presentation key; gameplay authorization still comes
+from the server's entity registry and the actual calling Player.
+
+Subscribe to visual additions and removals before enumerating existing models,
+then reconcile both sources idempotently. Bind only while the snapshot is ready,
+the row exists, and the model is still live in the expected scope. If the model
+streams out, drop the label binding and keep the authorized state row. A later
+model can bind to the latest row without another Snapshot request. Set the ID
+before publishing the model, then reconcile again when the attribute arrives.
+Logical deletion, viewer revocation, and session replacement clear state
+independently of model visibility. Tear down the visual index and bindings on
+session replacement, or pair IDs with a world generation if models persist.
+Ignore a late removal for a replaced model, recheck a same-object model's live
+eligibility before unbinding, and reject overlapping live models with the same
+ID. Keep the visual index bounded. A tagged model can move between two live
+folders without a CollectionService tag signal. Recheck its current ancestry
+on `AncestryChanged`, and reconcile the index if the expected folder is replaced.
+Disconnect a model's ancestry listener when it loses its tag or leaves the
+DataModel. Disconnect the remaining listeners when the controller stops.
+
+Avoid yielding in Relay handlers while waiting for an Instance; model streaming
+and state updates can arrive in either order. The
+[Instance reference contract](../../docs/reference.md#instance-references)
+describes why a missing replicated reference rejects the event before its
+listener runs.
+
 `Server.new(isCurrentPlayer, sendUpdate)` owns the authoritative collection.
 Both callbacks are trusted, synchronous application code: check the live roster
 in the first and call `server.events.Update:Send(player, update)` in the second.

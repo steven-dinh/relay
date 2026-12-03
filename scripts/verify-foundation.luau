@@ -129,6 +129,13 @@ local TESTS = {
 	{ label = "benchmark fake adapter", path = "benchmarks/tests/fake-adapter.luau" },
 }
 
+local MANUAL_TESTS = {
+	["benchmarks/tests/external-library-payloads.luau"] = "Per-library untimed adapter qualification",
+	["benchmarks/tests/external-session-reuse.luau"] = "Per-library untimed session reuse preflight",
+	["tests/studio-reliable-events.luau"] = "Explicit Studio correctness and benchmark proof",
+	["tests/studio-tooling.luau"] = "Explicit Windows Studio tooling proof",
+}
+
 local EXPECTED_FILES = {
 	"scripts/Verification.luau",
 	"scripts/check-schema.luau",
@@ -701,6 +708,7 @@ if selection.full then
 	    "ls-files",
 	    "--cached",
 	}).stdout)
+	Verification.checkTestRegistration(TESTS, publicFiles, MANUAL_TESTS)
 	assertExactList(publicFiles, table.clone(EXPECTED_FILES), "tracked release file set")
 	assert(
 		fs.readFile(".gitattributes") == "* text=auto eol=lf\n",

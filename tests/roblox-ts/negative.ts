@@ -13,6 +13,7 @@ export function invalidContracts(client: Client, server: Server, player: Player)
 	client.events.Input.Send(1, { items: [], scores: new Map<string, number>(), flags: new Map<"Active", true>(), choice: { kind: "Point", position: "bad" } }); // expect-error
 	client.events.Timed.Send(1, 7); // expect-error
 	client.events.Formats.Send(buffer.create(1), 0, new Vector2(), new Vector3(), new CFrame(), new Color3(), true); // expect-error
+	client.events.Trailing.Send(7); // expect-error
 	server.events.Output.Send("not a Player", "message", true); // expect-error
 	server.events.Output.SendTo(["bad"], "message", true); // expect-error
 	server.events.default.Broadcast("not an enum value"); // expect-error
@@ -44,4 +45,14 @@ export function invalidContracts(client: Client, server: Server, player: Player)
 	const missingFairnessReserve: NonNullable<ServerOptions["inboundRate"]["fairness"]> = { maxPeers: 2 }; // expect-error
 	const invalidClientNamespace: ClientOptions["namespace"] = 7; // expect-error
 	const invalidServerNamespace: ServerOptions["namespace"] = 7; // expect-error
+	const serverDiagnostics = server.GetDiagnostics();
+	const clientDiagnostics = client.GetDiagnostics();
+	serverDiagnostics.counters.transportFailures = 0; // expect-error
+	if (serverDiagnostics.traffic) serverDiagnostics.traffic.endpoints[2] = undefined; // expect-error
+	if (serverDiagnostics.traffic) serverDiagnostics.traffic.endpoints[60001].name; // expect-error
+	if (serverDiagnostics.reports) serverDiagnostics.reports.entries.push(serverDiagnostics.reports.entries[0]); // expect-error
+	serverDiagnostics.reports?.entries[0].reason; // expect-error
+	serverDiagnostics.lastStartFailure; // expect-error
+	clientDiagnostics.inboundRate; // expect-error
+	clientDiagnostics.handlerLimits.global; // expect-error
 }

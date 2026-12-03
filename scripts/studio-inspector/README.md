@@ -28,6 +28,11 @@ shows why and leaves the captured paths unlinked from live refusal/queue hints.
 The tool does not convert handoffs into receipts or modeled content counters
 into wire or CPU measurements.
 
+Import the project report produced by
+`lune run scripts/relay-tools.luau check --project <config> --json`. The
+standalone `scripts/schema-compatibility.luau <before> <after> --json` command
+uses a separate report format and cannot be imported here.
+
 Full automatic Studio semantic evaluation and automatic watch are deferred for
 this tools selection. Native Luau editor feedback, explicit CLI check/import
 and opt-in Play-session observation are supported paths; a captured report is
@@ -44,6 +49,10 @@ rojo build scripts/studio-inspector/plugin.project.json -o .tmp/RelayStudioInspe
 In Studio, use **Model > Advanced > Insert From File** to insert the `.rbxmx` under `ServerStorage`. Select the imported `RelayStudioInspector` Script and choose **Plugins > Save as Local Plugin**. After saving, delete the imported original Script; Studio runs the plugin copy from `PluginDebugService`. See [Roblox's local plugin steps](https://create.roblox.com/docs/studio/plugins). The toolbar button is named **RelayStudioInspector**; it opens the **Relay Tools** dock widget. The selector cycles through up to eight current snapshots. Its read-only text area supports selection and scrolling.
 
 The filter field accepts a case-insensitive endpoint name substring or an exact ID, optionally prefixed with `#`, up to 32 bytes. An empty filter shows all endpoints. Filtering applies to live event/request detail, per-endpoint counters and traffic rows; session-wide diagnostics, rejection reports and selected history remain visible. It searches only rows present in the bounded snapshot, so rows already truncated by the 64-KiB cap cannot be recovered. Closing the widget clears the filter.
+
+Within the bounded live snapshot, the rejection summary precedes verbose endpoint
+rows so recent refusal reasons can remain visible on large schemas. The same cap
+may omit a verbose event or traffic row.
 
 ## Try the demo
 

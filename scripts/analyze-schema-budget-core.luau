@@ -151,6 +151,45 @@ local function scaleRange(value, rate, recipients, path, diagnostics)
 	return { minimum = minimum, maximum = maximum }
 end
 
+local function projectedRange(value, rate)
+	if rate == 0 then return { minimum = 0, maximum = 0 } end
+	if value.minimum == "Unknown" or value.maximum == "Unknown" then return unknownRange() end
+	local minimum, maximum = value.minimum * rate, value.maximum * rate
+	if not finite(minimum) or not finite(maximum) then return nil end
+	return { minimum = minimum, maximum = maximum }
+end
+
+local function directionResults(contributions)
+	local results = {}
+	for _, direction in { "ClientToServer", "ServerToClient" } do
+		local entries = contributions[direction]
+		table.sort(entries, function(left, right) return left.sortKey < right.sortKey end)
+		local minimum, maximum, unavailable, unknown = 0, 0, false, {}
+		for _, entry in entries do
+			local value = entry.range
+			if value == nil then
+				unavailable = true
+			elseif value.minimum == "Unknown" or value.maximum == "Unknown" then
+				unknown[entry.endpoint] = true
+			elseif not unavailable then
+				minimum += value.minimum
+				maximum += value.maximum
+				if not finite(minimum) or not finite(maximum) then unavailable = true end
+			end
+		end
+		local unknownEndpoints = {}
+		for endpoint in unknown do table.insert(unknownEndpoints, endpoint) end
+		table.sort(unknownEndpoints)
+		results[direction] = {
+			relayBufferBytesPerSecond = if #unknownEndpoints > 0 then unknownRange()
+				elseif unavailable then { minimum = "Unavailable", maximum = "Unavailable" }
+				else { minimum = minimum, maximum = maximum },
+			unknownEndpoints = unknownEndpoints,
+		}
+	end
+	return results
+end
+
 local function eventRanges(assumption)
 	local endpoint = assumption.endpoint
 	if assumption.path == "QueuedSingleRecord" then
@@ -200,7 +239,8 @@ local function analyze(report, workload, maximumBytesPerSecond)
 		return nil, diagnostics
 	end
 
-	local rows, aggregatePayload, aggregateBuffer = {}, { minimum = 0, maximum = 0 }, { minimum = 0, maximum = 0 }
+	local rows, directionContributions = {}, { ClientToServer = {}, ServerToClient = {} }
+	local aggregatePayload, aggregateBuffer = { minimum = 0, maximum = 0 }, { minimum = 0, maximum = 0 }
 	local contributingRows = 0
 	for _, kind in { "events", "requests" } do
 		for name, endpoint in report[kind] do
@@ -236,6 +276,11 @@ local function analyze(report, workload, maximumBytesPerSecond)
 				}
 				aggregatePayload = plusRange(aggregatePayload, payloadRate, "aggregate.payloadBytesPerSecond", diagnostics)
 				aggregateBuffer = plusRange(aggregateBuffer, bufferRate, "aggregate.relayBufferBytesPerSecond", diagnostics)
+				table.insert(directionContributions[endpoint.direction], {
+					sortKey = key,
+					endpoint = key,
+					range = bufferRate,
+				})
 			else
 				local envelopeBytes = report.limits and report.limits.rpcEnvelopeBytes
 				local requestPayload, responsePayload, requestBuffer, responseBuffer
@@ -273,6 +318,17 @@ local function analyze(report, workload, maximumBytesPerSecond)
 				}
 				aggregatePayload = plusRange(aggregatePayload, payloadRate, "aggregate.payloadBytesPerSecond", diagnostics)
 				aggregateBuffer = plusRange(aggregateBuffer, bufferRate, "aggregate.relayBufferBytesPerSecond", diagnostics)
+				local responseDirection = if endpoint.direction == "ClientToServer" then "ServerToClient" else "ClientToServer"
+				table.insert(directionContributions[endpoint.direction], {
+					sortKey = key .. ".request",
+					endpoint = key,
+					range = projectedRange(requestBuffer or unknownRange(), assumption.rate),
+				})
+				table.insert(directionContributions[responseDirection], {
+					sortKey = key .. ".response",
+					endpoint = key,
+					range = projectedRange(responseBuffer or unknownRange(), assumption.rate),
+				})
 			end
 			if aggregatePayload == nil or aggregateBuffer == nil then
 				sortedDiagnostics(diagnostics)
@@ -287,6 +343,7 @@ local function analyze(report, workload, maximumBytesPerSecond)
 		mode = "boundedRelayBufferEstimate",
 		units = "Relay buffer bytes; recipient-weighted bytes per second",
 		endpoints = rows,
+		byDirection = directionResults(directionContributions),
 		aggregate = {
 			payloadBytesPerSecond = aggregatePayload,
 			relayBufferBytesPerSecond = aggregateBuffer,

@@ -107,13 +107,18 @@ return { name = "ToolingCli", version = 1,
 	end
 	assert(clean.children[3].data.descriptorEqual and clean.children[3].data.changes[1] == nil,
 		"same baseline should produce equal descriptors")
-	assert(clean.children[4].data.budget.status == "passed", "configured budget should pass")
+	assert(clean.children[4].data.budget.status == "passed"
+		and clean.children[4].data.byDirection.ClientToServer.relayBufferBytesPerSecond.minimum > 0
+		and clean.children[4].data.byDirection.ServerToClient.relayBufferBytesPerSecond.maximum == 0
+		and string.find(output.stdout, '"unknownEndpoints":[]', 1, true),
+		"configured budget passes and schemaVersion-1 worker output carries typed directional data")
 	local doctor = decoded(invoke("doctor", { "--project", manifestPath, "--json" }), 0)
 	assert(doctor.status == "passed" and doctor.projectId == "cliFixture", "doctor should validate the registered project")
 	local compat = decoded(invoke("compat", { "--project", manifestPath, "--json" }), 0)
 	assert(compat.status == "passed" and compat.data.descriptorEqual, "compat command should compare the configured baseline")
 	local budget = decoded(invoke("budget", { "--project", manifestPath, "--json" }), 0)
 	assert(budget.status == "passed" and budget.data.budget.status == "passed"
+		and budget.data.byDirection.ClientToServer.relayBufferBytesPerSecond.maximum > 0
 		and budget.data.endpoints["events.Input"].name == "Input", "budget command should report the configured workload by endpoint")
 	write("policy.luau", [[
 local endpoints = {}

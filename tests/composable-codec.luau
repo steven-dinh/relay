@@ -379,6 +379,14 @@ buffer.writeu8(badOptionalTag, 3, 2)
 local rejectedTag = table.pack(Frame.compile(optional, "decode")(badOptionalTag))
 assert(rejectedTag.n == 1 and rejectedTag[1] == nil, "invalid optional tag returns one rejection value")
 
+local validateCollections = Frame.compile(collections, "validate")
+local inputFlags = { false, true }
+local validFlags, normalizedFlags = validateCollections(inputFlags, {})
+inputFlags[1] = true
+assert(validFlags and normalizedFlags ~= inputFlags and normalizedFlags[1] == false and normalizedFlags[2] == true,
+    "Boolean array validation preserves false in a caller-independent array")
+assert(validateCollections({ true, 1 }, {}) == nil, "Boolean arrays reject non-Boolean entries")
+
 local emptyCollections = encode(collections, {}, {})
 assert(buffer.len(emptyCollections) == 7 and buffer.readu16(emptyCollections, 3) == 0
     and buffer.readu16(emptyCollections, 5) == 0, "empty array and set prefixes")
