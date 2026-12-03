@@ -428,7 +428,8 @@ local function report(diagnostics, reason, endpointId, channel)
     end
 
     add(reports, "total", 1)
-    for _, entry in reports.entries do
+    for index = 1, reports.size do
+        local entry = reports.entries[index]
         if entry.reason == reason and entry.endpointId == endpointId and entry.channel == channel then
             add(entry, "count", 1)
             return
