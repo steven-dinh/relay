@@ -5,6 +5,7 @@ local serde = require("@lune/serde")
 local task = require("@lune/task")
 local Host = require("../host/HostRuntime")
 local Frames = require("./ArchiveFrames")
+local Model = require("./Model")
 local createExclusive = require("../host/BroadcastStudy").atomicCreateFile
 
 local studio, source, directory, overrideCase = table.unpack(process.args)
@@ -25,14 +26,20 @@ local original = fs.readFile(source)
 local model = roblox.deserializePlace(original)
 local replicated = model:GetService("ReplicatedStorage")
 local benchmark = replicated.RelayBenchmark
-local remote = roblox.Instance.new("RemoteEvent")
-remote.Name = "QuickArchiveComplete"
-remote.Parent = benchmark
 if overrideCase then
+	local coreCases = Model.coreCases(benchmark.Quick.QuickCoreCases.Value)
+	if #coreCases > 0 then
+		assert(table.find(coreCases, overrideCase) ~= nil,
+			"Quick archive case override is not included in the built category")
+		benchmark.Quick.QuickCoreCases.Value = overrideCase
+	end
 	local config = benchmark.Quick.Config
 	config.Source = "local config = table.clone((function()\n" .. config.Source .. "\nend)())\nconfig.caseId = "
 		.. string.format("%q", overrideCase) .. "\nreturn table.freeze(config)\n"
 end
+local remote = roblox.Instance.new("RemoteEvent")
+remote.Name = "QuickArchiveComplete"
+remote.Parent = benchmark
 local client = model:GetService("StarterPlayer").StarterPlayerScripts.RelayQuickClient
 client.Source = Frames.emitterSource(marker) .. [[
 local benchmark = game:GetService("ReplicatedStorage"):WaitForChild("RelayBenchmark")

@@ -653,6 +653,9 @@ do
 	local deps = {
 		["@lune/process"] = { cwd = "C:/fixture", env = {}, args = { "missing.exe", "quick.rbxlx", "output" } },
 		["@lune/fs"] = { isFile = function(path) assert(path == "C:/fixture/missing.exe"); return false end },
+		["@lune/roblox"] = { Instance = { new = function() error("archive-selection-sentinel") end } },
+		["../host/HostRuntime"] = { randomHex = function() return string.rep("a", 32) end },
+		["./ArchiveFrames"] = {}, ["./Model"] = Model,
 		["../host/BroadcastStudy"] = {},
 	}
 	local ok, reason = pcall(luau.load(archive, { environment = {
@@ -660,6 +663,32 @@ do
 	} }))
 	assert(not ok and string.find(tostring(reason), "Studio executable does not exist", 1, true),
 		"missing Studio must fail before writing launch files or acquiring the lease")
+
+	local function checkArchive(coreCases, overrideCase)
+		local quick = { Config = { Source = 'return { caseId = "tiny-steady-c2s" }' }, QuickCoreCases = { Value = coreCases } }
+		local model = { ReplicatedStorage = { RelayBenchmark = { Quick = quick } } }
+		function model:GetService(name) return self[name] end
+		deps["@lune/process"].env, deps["@lune/process"].args = { RELAY_QUICK_STAGE_ONLY = "1" }, { "missing.exe", "quick.rbxlx", "output", overrideCase }
+		deps["@lune/fs"].isDir, deps["@lune/fs"].readFile = function() return true end, function() return "source-place" end
+		deps["@lune/roblox"].deserializePlace = function() return model end
+		local ok, reason = pcall(luau.load(archive,
+			{ environment = { require = function(name) return deps[name] or {} end } }))
+		return ok, reason, quick
+	end
+
+	local categoryOk, categoryReason, categoryQuick = checkArchive("tiny-steady-c2s,schema-string-c2s", "schema-string-c2s")
+	assert(not categoryOk and string.find(tostring(categoryReason), "archive-selection-sentinel", 1, true)
+		and categoryQuick.QuickCoreCases.Value == "schema-string-c2s"
+		and string.find(categoryQuick.Config.Source, 'config.caseId = "schema-string-c2s"', 1, true),
+		"an archive override in the built category must narrow its quick cases before launch")
+	local unsupportedOk, unsupportedReason = checkArchive("tiny-steady-c2s", "schema-string-c2s")
+	assert(not unsupportedOk and string.find(tostring(unsupportedReason), "not included in the built category", 1, true),
+		"an unsupported category override must fail before archive output or launch-place serialization")
+	local legacyOk, legacyReason, legacyQuick = checkArchive("", "schema-string-c2s")
+	assert(not legacyOk and string.find(tostring(legacyReason), "archive-selection-sentinel", 1, true)
+		and legacyQuick.QuickCoreCases.Value == ""
+		and string.find(legacyQuick.Config.Source, 'config.caseId = "schema-string-c2s"', 1, true),
+		"archive overrides must retain legacy unconfigured-place behavior")
 end
 
 local tinyRpcConfig = table.clone(Config)
