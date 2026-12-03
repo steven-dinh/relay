@@ -54,7 +54,7 @@
         <p>With listener readiness enabled, clients can call <code>RefreshReadiness</code>. The server can check readiness for an event with <code>GetReadyPlayers</code>. <a href="https://github.com/steven-dinh/relay/blob/v0.3.1/docs/reference.md#optional-listener-readiness">Listener readiness</a></p>
         <h3>Delivery and permissions</h3>
         <p>Events are reliable by default. Unreliable updates may arrive out of order or be lost. Choose <code>OrderedUnreliable</code> when a late snapshot should be discarded after a newer one arrives. <a href="https://github.com/steven-dinh/relay/blob/v0.3.1/docs/reference.md#ordered-unreliable-events">Ordered delivery</a></p>
-        <p id="guardrails">Relay validates client payloads before calling a handler. In the handler, check the player's permissions before changing game state. Your game controls what players can do and provides any feedback they need. <a href="https://github.com/steven-dinh/relay/blob/v0.3.1/docs/reference.md#protocol-and-abuse-limits">Protocol and abuse limits</a></p>
+        <p id="guardrails">Relay validates client payloads before calling a handler. The handler must check the player's permissions before changing game state. Game code decides which actions each player can take and what feedback to show. <a href="https://github.com/steven-dinh/relay/blob/v0.3.1/docs/reference.md#protocol-and-abuse-limits">Protocol and abuse limits</a></p>
       </section>
 
       <section id="types">
@@ -120,6 +120,7 @@ rojo build default.project.json --output relay.rbxmx</code></pre></div>
       </section>
       <footer>
         <a href="https://github.com/steven-dinh/relay">GitHub repository</a>
+        <a href="https://github.com/steven-dinh/relay/blob/v0.3.1/examples/README.md">Examples</a>
         <a href="https://github.com/steven-dinh/relay/releases/tag/v0.3.1">Release notes</a>
       </footer>
     </div>

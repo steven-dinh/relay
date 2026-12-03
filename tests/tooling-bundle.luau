@@ -18,6 +18,8 @@ local destination = root .. "/installed tools"
 local manifest = Bundle.build(process.cwd, destination)
 assert(manifest.status == "complete" and #manifest.files > 28)
 local installed = serde.decode("json", fs.readFile(destination .. "/tooling-manifest.json"))
+local pins = serde.decode("toml", fs.readFile(destination .. "/rokit.toml")).tools
+assert(pins.lune == "lune-org/lune@" .. installed.lune, "bundle must advertise its own Lune pin")
 assert(installed.compilerId == manifest.compilerId and installed.toolingId == manifest.toolingId)
 assert(not pcall(Bundle.build, process.cwd, destination), "existing installation must not be overwritten")
 local repeated = Bundle.build(process.cwd, root .. "/repeated tools")

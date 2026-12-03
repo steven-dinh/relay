@@ -64,9 +64,9 @@ Pass `--adapters` to choose a supported subset for either category.
 With `Config.caseId = "tiny-rpc"`, a build without `--category` or `--case`
 selects RPC automatically. An explicit `--category` or `--case` takes precedence.
 
-BlinkBlox v1.2.1 uses three bounded Float32 fields for Vector3/State positions
-to match Relay's per-component box bounds. Adapter decomposition and Vector3
-reconstruction remain in the measured path; these are public API measurements.
+The BlinkBlox adapter sends each position as three bounded Float32 fields to
+match Relay's per-component bounds. The measurement includes splitting each
+Vector3 on send and rebuilding it on receipt.
 
 One-way event workloads submit their configured message count per sender frame,
 with direction and payload set by the case; exact delivery/input checks run

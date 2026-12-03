@@ -1,16 +1,14 @@
 # External benchmark adapters
 
-Each binding connects a pinned library to `AdapterContract` and forwards the
-library's decoded payloads to the existing correctness checks. Source acquisition,
-payload qualification, and benchmark eligibility are separate steps.
+Each binding passes a library's decoded payloads to `AdapterContract` for
+correctness checks. Installing a library, qualifying its payloads and admitting
+it to a benchmark each require a separate check.
 
-The authoritative revisions, versions, licenses, and artifact checksums are in
-[`../libraries.lock.json`](../libraries.lock.json). Downloaded source, compiler
-executables, and generated runtimes remain ignored. The existing acquisition
-verifier checks their bytes against the lock; the installation marker alone is
-not integrity evidence. Artifact checksums frame sorted relative paths, byte
-lengths, and file contents with NUL separators; they are not individual executable
-hashes.
+The [library lock](../libraries.lock.json) records the versions, revisions,
+licenses and checksums. Git ignores downloaded source, compilers and generated
+modules. The acquisition verifier reads each installed artifact and checks it
+against the lock. The checksum covers each file's relative path, byte length
+and contents, sorted by path and separated by NUL bytes.
 
 ## Bindings and library interfaces
 
@@ -20,12 +18,13 @@ Paths below are relative to `benchmarks/`. Every adapter uses
 
 | ID | Pinned source or tool | Decoded callback | Reliable send and broadcast |
 | --- | --- | --- | --- |
-| `quicknet` | `vendor/quicknet/src/QuickNet.luau` and its child modules | One record; server receives `(Player, record)` | `FireServer(record)` / `FireAllClients(record)` |
+| `quicknet` | `vendor/quicknet/src` | One record; server receives `(Player, record)` | `FireServer(record)` / `FireAllClients(record)` |
 | `bytenet` | `vendor/bytenet/src` | One record; server receives `(record, Player)` | `send(record)` / `sendToAll(record)` |
 | `satset` | `vendor/satset/src` | One record; server `listen` receives `(record, Player)` | `fireServer(record)` / `fireAllClients(record)` |
 | `suphi-packet` | `vendor/suphi-packet/Packet` | Positional values; server receives `Player` first | `Fire(...)` on either side; server Fire broadcasts |
 | `warp` | `vendor/warp/src` | Positional values; server receives `Player` first | Client `Fire(true, ...)` / server `Fires(true, ...)` |
 | `blink` | `vendor/blink/blink.exe` and generated runtime | Positional values via `On`; server receives `Player` first | `Fire(...)` / `FireAll(...)`; `StepReplication()` flush |
+| `blinkblox` | `vendor/blinkblox/blinkblox.exe` and generated runtime | One record via `On`; server receives `(Player, record)` | `Fire(record)` / `FireAll(record)`; `StepReplication()` flush |
 | `zap` | `vendor/zap/zap.exe` and generated runtime | Positional values via `SetCallback` for `SingleSync`; server receives `Player` first | `Fire(...)` / `FireAll(...)`; `SendEvents()` flush |
 | `netray-compile` | `vendor/netray-compile/NetRay-Compile.exe` and generated runtime | Positional values via `On`; server receives `Player` first | `Fire(...)` / `FireAll(...)`; `StepReplication()` flush |
 
@@ -37,25 +36,24 @@ widths dynamically. C2S sender metadata comes from the library's engine-supplied
 captured positional values so malformed, missing, or extra fields remain visible
 to the comparator.
 
-QuickNet uses a single record schema because the pinned positional unpacker pads
-two arguments to four and five arguments to eight. Its public server rate limit
-is set to `1_000_000` calls per second for qualification. The pinned default of
-60 per second would reject the four-message-per-frame workload. Warp also needs an
-explicit public rate-limit configuration above the offered workload; its default
-is 200 calls per two seconds. The QuickNet `v0.3.5-beta` release tag points to a
-docs-only commit; the pinned runtime source uses commit
-`b8736b85bea0951be7932fa8e15d357952dffa02`, whose eight ModuleScript files
-match the [published RBXM](https://github.com/breadboardengineer1234/QuickNet/releases/download/v0.3.5-beta/QuickNet.rbxm)
-(SHA-256 `a2f205e9aba6ea422b0d8b5c1322998c29c20a5cd243ac1962092913ae2eee57`)
-except for a trailing line feed omitted from three scripts. Its broadcast path
-serializes once, then copies the serialized data to each recipient queue. It
-still loops over recipients, so it retains the `AdapterFanOut` classification,
-as does Warp's `Fires` method.
+QuickNet's server limit defaults to 60 calls per second. The adapter sets it
+to `1_000_000` so it can accept four messages per frame. Warp's default of
+200 calls per two seconds also requires an explicit override for this workload.
+QuickNet serializes each broadcast once and copies it to each recipient's queue.
+The catalog classifies it and Warp's `Fires` method as `AdapterFanOut`.
+
+QuickNet tagged `v0.4.0-beta` before committing its new runtime. The lock pins
+the tag and the later source revision separately. All eight ModuleScript
+sources in `d4eade71bab087c878483f466d0d8b43f3d7ce38` match the release
+model byte for byte. The model's SHA-256 is
+`315e2bb386b80264d13f46a6ef8a82ecb974d4e20c23363431f6f97eeb269538`.
+[QuickNet release model](https://github.com/breadboardengineer1234/QuickNet/releases/download/v0.4.0-beta/QuickNet.rbxm)
 
 ## Qualification and isolation
 
-For first-time setup, acquire the pinned libraries and generate the adapters from
-the repository root:
+Run these commands from the repository root. If a pin has changed since the
+last install, first move that library's directory out of `benchmarks/vendor/`.
+Acquisition verifies existing installations and refuses to overwrite a mismatch.
 
 ```powershell
 lune run scripts/acquire-benchmark-libraries.luau --all
@@ -71,35 +69,34 @@ lune run scripts/generate-benchmark-adapters.luau --verify
 lune run benchmarks/tests/external-library-payloads.luau quicknet 30
 ```
 
-The payload command accepts a library ID from the table. Generated libraries also
-require runtime generation from their tracked schemas with the verified compiler
-before this command can qualify them. Use `--library blink`, `--library zap`, or
-`--library netray-compile` to generate one adapter, and `--verify` to check existing
-outputs. Each generation runs the pinned compiler twice and requires identical
-output bytes. The payload command independently verifies the selected library's
-downloaded bytes and the generated schema/compiler/output manifest before loading.
-Installing a compiler is not payload proof.
+The payload command accepts any library ID in the table. For a single
+generated adapter, pass `--library <id>` to the generator. BlinkBlox uses
+`blinkblox` for events and `blinkblox-rpc` for requests. The generator compiles
+each tracked schema twice and checks that the runtime modules match byte for
+byte. Before loading an adapter, the payload command verifies the downloaded
+library and any generated modules against their schema and compiler manifest.
 
 For generated bindings, `resourceRoot.Library` is a folder containing the
 generated `Server`, `Client`, and `Types` ModuleScripts. Blink and Zap use manual
-replication; their public flush runs inside the final operation of each frame.
-NetRay also exposes a public flush but retains its upstream Heartbeat connection.
+replication. Their public flush runs inside the final operation of each frame.
+The BlinkBlox and NetRay adapters also flush at the frame boundary. Both
+generated runtimes keep their Heartbeat flush connections.
 
-Qualification executes the unmodified library serializer and decoder through a
-simulated engine transport. It compares actual delivered Tiny and State values,
-sender metadata, order, cardinality, input preservation, and multi-recipient
-broadcast against the deterministic fixtures. Each repetition receives a fresh
-simulated module world. Its output is an untimed correctness report, not Result V1/V2,
-a Studio transport measurement, or a performance ranking. The measured host
-independently revalidates source, replication readiness, correctness, process
-isolation, and version-specific Result evidence.
+Each payload check runs the unmodified library serializer and decoder in a
+fresh simulated engine. Fixed Tiny and State fixtures check values, sender
+identity, delivery order and count, input preservation and broadcast to every
+recipient. These checks run without timing. Studio transport measurements,
+Result V1/V2 and rankings require a measured host run. The host independently
+checks source, replication readiness, correctness, process isolation and the
+evidence required by the result version.
 
 The libraries' global remotes, scheduler connections, registries, or queues outlive an
 adapter callback disconnect. Teardown closes callback admission and releases
-runner references before disconnecting any supported subscription. ByteNet and
-Satset lack public listener removal; bindings do not mutate their internal
-listener arrays. Persistent mode keeps the physical side and its continuous
-receiver alive across windows; legacy mode restarts the process per repetition.
+runner references before disconnecting any supported subscription. Satset
+returns a connection that the adapter disconnects at teardown. ByteNet has no
+public listener removal, so its binding leaves the internal listener array alone.
+Persistent mode keeps the physical side and its receiver alive across windows.
+Legacy mode restarts the process for each repetition.
 Neither mode treats callback disconnection as a complete library reset.
 Warp's pinned `Destroy` calls `remove` on a buffer already
 cleared by its constructor and throws; the adapter uses the supported
@@ -119,7 +116,7 @@ the cached endpoint during setup. The host also awaits replicated
 library remotes, registration attributes, and ByteNet namespace values before
 entering non-yielding setup; the simulated world has immediate replication.
 
-QuickNet, ByteNet, Satset, Warp, Blink, Zap, and NetRay-Compile are selectable
+QuickNet, ByteNet, Satset, Warp, Blink, BlinkBlox, Zap and NetRay-Compile are selectable
 by the measured Windows host. `PersistentBenchmark` uses one fresh session with
 30 logical windows; legacy `Benchmark` uses 30 fresh process groups and host-only
 fragment aggregation. See [the execution profiles](../README.md) for readiness,
@@ -141,14 +138,19 @@ Blink `0.18.8` (`73695d11a113ba632cef12b6b2c6fe821827855e`). Reproduce those
 results in a separate checkout of the measured revision, with its own ignored
 vendor/generated directories; do not mix them with updated cohort outputs.
 
-The updated lock uses QuickNet `0.3.5-beta`, with release tag revision
+The lock at `a4c7a947f3c6cfe57e15a05f63dd91f2d7379da0` used QuickNet
+`0.3.5-beta`, with release tag revision
 `e499567d5dab959cb969a548eaa0d74f2d4da1cd` and published runtime revision
 `b8736b85bea0951be7932fa8e15d357952dffa02`, plus stable Blink `0.18.9`
-(`86b04ef50101fea622f7b701eaf936924040e5cd`). Label QuickNet as beta even
-when release metadata does not mark it prerelease. Blink `1.0.0-pre.10` is
-a separate experimental cohort requiring new schema/adapter qualification;
-changing its pin alone is insufficient.
+(`86b04ef50101fea622f7b701eaf936924040e5cd`). The earlier QuickNet source
+matched the [0.3.5-beta model](https://github.com/breadboardengineer1234/QuickNet/releases/download/v0.3.5-beta/QuickNet.rbxm)
+(SHA-256 `a2f205e9aba6ea422b0d8b5c1322998c29c20a5cd243ac1962092913ae2eee57`)
+apart from a trailing line feed missing from three scripts. Its positional
+unpacker padded two arguments to four and five to eight, so the adapter used a
+single record. Label QuickNet as beta even
+when release metadata does not mark it prerelease. Testing Blink `1.0.0-pre.10`
+requires qualifying its schema and adapter in a separate experimental cohort.
 
 Acquisition and generated-adapter verification plus 30 fresh simulated
-payload repetitions passed for updated QuickNet and Blink, 94,200 deliveries
-each. This is input/correctness qualification, not native timing or a ranking.
+payload repetitions passed for those QuickNet and Blink revisions, with 94,200
+deliveries each. Those checks cover input and payload correctness only.

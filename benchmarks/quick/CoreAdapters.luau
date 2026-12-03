@@ -56,8 +56,7 @@ local function blinkBloxValue(payloadId: string, payload: any): any
 		return { Sequence = payload.sequence, PositionX = payload.position.X, PositionY = payload.position.Y, PositionZ = payload.position.Z }
 	end
 	if payloadId == "state" then
-		-- BlinkBlox v1.2.1 bounds vector magnitude, not each component. These
-		-- bounded scalar fields are restored to Relay's Vector3 shape here.
+		-- Separate fields give each position component the same bounds as Relay.
 		return {
 			Sequence = payload.sequence, EntityId = payload.entityId,
 			PositionX = payload.position.X, PositionY = payload.position.Y, PositionZ = payload.position.Z,
@@ -346,7 +345,11 @@ local function makeSide(context: any, isServer: boolean): any
 			for _, channel in channels do
 				local payloadId = channel.payloadId
 				local event = handles[payloadId]
-				if isServer then event:listenServer(function(player, value) deliverRecord(payloadId, player, value) end) end
+				if isServer then
+					connections[#connections + 1] = event:listenServer(function(player, value)
+						deliverRecord(payloadId, player, value)
+					end)
+				end
 				if not isServer then
 					senders[payloadId] = function(payload) event:fireServer(payload) end
 				end

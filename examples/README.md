@@ -1,5 +1,22 @@
 # Examples
 
+## Contents
+
+- [First event](#first-event)
+- [Stop a replaceable producer](#stop-a-replaceable-producer)
+- [Other examples](#other-examples)
+  - [Reliable events](#reliable-events)
+  - [Combat and inventory](#combat-and-inventory)
+  - [State snapshots](#state-snapshots)
+  - [Long-running State keys](#long-running-state-keys)
+  - [Visual proxy payloads](#visual-proxy-payloads)
+  - [Visual playback](#visual-playback)
+  - [Readiness and audience changes](#readiness-and-audience-changes)
+  - [Queue pressure and failed handoffs](#queue-pressure-and-failed-handoffs)
+  - [Paced input with deferred State](#paced-input-with-deferred-state)
+  - [Shared broadcast batching](#shared-broadcast-batching)
+  - [Coordinated definition upgrades](#coordinated-definition-upgrades)
+
 ## First event
 
 The [quickstart](quickstart/) uses three scripts. Put `Definition` in
@@ -74,6 +91,8 @@ re-entry recovery using existing reliable events and RPC. Build it with:
 rojo build examples/entity-state/default.project.json --output .tmp/relay-entity-state.rbxlx
 ```
 
+### Reliable events
+
 The `reliable-events` example uses only Relay's public API. Build its Studio place
 from the repository root:
 
@@ -102,7 +121,8 @@ preserve field order and inferred payload types. The `combat-inventory` and
 `shared-broadcast` projects show this authoring form; the original `ordered(...)`
 helper remains supported.
 
-Run `lune run tests/public-types.luau` to check the mapped example scripts.
+Run `lune run tests/public-types.luau` to check mapped example scripts with the
+pinned new solver.
 
 The example connects before startup and shows explicit cleanup. Choose rates and
 game-side validation for your application. A successful send is a transport
@@ -111,6 +131,8 @@ When porting asynchronous handlers, enqueue work into a bounded game-owned
 queue and return promptly: a yielding handler holds its receive lease, so later
 traffic for that endpoint can be dropped as busy. See
 [FIFO receive behavior](../docs/reference.md#explicit-fifo-batches).
+
+### Combat and inventory
 
 The `combat-inventory` example composes two event modules with `Relay.schema.compose`
 and adds an `Inspect` request with a typed `{ owned, count }` response. The server
@@ -129,6 +151,8 @@ close or replacement, but do not let a late successful result update a newer
 panel; cancellation cannot retract a settled reply or stop server work. See the
 [request contract](../docs/reference.md#requests).
 
+### State snapshots
+
 The `state-snapshots` example sends absolute replaceable state through a fixed
 caller-selected audience. Its shared definition enables listener readiness;
 the client connects before startup. The server intersects the game's authorized
@@ -143,7 +167,7 @@ New Players are not added to a captured audience automatically. Build it with:
 rojo build examples/state-snapshots/default.project.json --output .tmp/relay-state-snapshots-example.rbxlx
 ```
 
-### Long-running State keys
+#### Long-running State keys
 
 For bounded traffic views, assign each page a stable key and send the complete
 absolute page under that key. Keep `pageCount` fixed for the stream lifetime and
@@ -185,7 +209,7 @@ channel's packet limit. Its terminal `Flush` reports local handoffs and does not
 retry. See the [State contract](../docs/reference.md#latest-unsent-state) and
 [FIFO contract](../docs/reference.md#explicit-fifo-batches).
 
-### Visual proxy payloads
+#### Visual proxy payloads
 
 For a flat visual proxy, quantized XYZ plus cyclic yaw can fit more poses in
 one State flush. A portable fixture encoded 32 poses with a u16 entity ID, u32
@@ -195,7 +219,7 @@ grid needed 871 bytes for the first 28 and 127 bytes for the last four.
 These are Relay buffer sizes. Keep full orientation where grade or bank
 matters and check the visible error in the target scene.
 
-### Visual playback
+#### Visual playback
 
 Interpolation needs an authoritative sample time in the payload; the example's
 tick provides ordering only. With two dropped samples, the fixture had 47, 14,
@@ -205,7 +229,7 @@ playback visual, with physics and authority on the game server.
 The [ordered stream example](../docs/reference.md#scheduled-ordered-streams)
 shows timestamped interpolation.
 
-### Readiness and audience changes
+#### Readiness and audience changes
 
 Call `_beginPoseStream(authorizedAudience)` after server startup and when the
 game chooses to replace the stream's audience. It snapshots `GetReadyPlayers`,
@@ -225,7 +249,7 @@ when requesting a fresh Challenge is appropriate. It does not wait for server
 acceptance. Choose a bounded recovery policy instead of polling or retry loops.
 See the [readiness contract](../docs/reference.md#optional-listener-readiness).
 
-### Queue pressure and failed handoffs
+#### Queue pressure and failed handoffs
 
 `_publishPose` returns `queued, problem, status`; `status` is absent when no
 stream is active. A `QueueFull` result skips that sample and leaves the previous
@@ -245,8 +269,6 @@ when a later handoff fails; selected bodies have already left the queue.
 Keep authoritative state in the game and use subsequent absolute updates or an
 explicit game recovery exchange. See the
 [State contract](../docs/reference.md#latest-unsent-state).
-
-The public type gate checks mapped example scripts with the pinned new solver.
 
 ### Paced input with deferred State
 

@@ -88,6 +88,8 @@ local function collect(root)
 		table.insert(files, { path = path, digest = "sha256:" .. serde.hash("sha256", bytes) })
 	end
 	return {
+		luneVersion = assert(string.match(serde.decode("toml", contents["rokit.toml"]).tools.lune,
+			"^lune%-org/lune@(%d+%.%d+%.%d+)$"), "rokit.toml requires an exact Lune version"),
 		compilerId = Fingerprint.digest(compiler, serde.hash, "RelayToolsCompiler:1"),
 		toolingId = Fingerprint.digest(contents, serde.hash, "RelayToolsBuild:1"),
 		contents = contents,

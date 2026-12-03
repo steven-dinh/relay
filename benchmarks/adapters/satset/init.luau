@@ -15,8 +15,8 @@ return ExternalAdapter.new({
 		local event = net.definePacket({ name = "RelayEventV1", schema = schema, reliable = true })
 		net.start()
 		if receives then
-			-- Satset has no public listener removal; the shared lifecycle closes admission.
-			event:listen(function(value, player) record(player, value) end)
+			local connection = event:listen(function(value, player) record(player, value) end)
+			session.disconnect = function() connection:Disconnect() end
 		end
 		session.send = if isServer then function(payload) event:fireAllClients(payload) end
 			else function(payload) event:fireServer(payload) end

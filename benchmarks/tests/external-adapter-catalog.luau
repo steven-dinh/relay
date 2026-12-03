@@ -63,13 +63,8 @@ assert(adapters.NativeReliable == nil and adapters.RelayReliable == nil
 assert(quicknet.tree.ReplicatedStorage.RelayBenchmark.Runner.ExternalReadiness["$path"]
 	== "../benchmarks/runner/ExternalReadiness.luau", "readiness mapping missing")
 local quickTemplate = quicknet.tree.ServerStorage.RelayBenchmarkServer.ExternalTemplate
-assert(quickTemplate.Library["$path"] == "../benchmarks/vendor/quicknet/src/QuickNet.luau"
+assert(quickTemplate.Library["$path"] == "../benchmarks/vendor/quicknet/src"
 	and quickTemplate.Endpoint == nil, "QuickNet template changed")
-local quickChildren = { "Config", "DataTypes", "Enums", "EnumsToNativeTypes", "Parser", "Serialize", "Types" }
-for _, name in quickChildren do
-	assert(quickTemplate.Library[name]["$path"] == `../benchmarks/vendor/quicknet/src/QuickNet/{name}.luau`,
-		`QuickNet {name} mapping changed`)
-end
 assert(quicknet.tree.ReplicatedStorage.RelayBenchmark.contracts["$path"] == "../benchmarks/contracts",
 	"dynamic project paths were not rebased")
 
@@ -138,8 +133,7 @@ for _, id in { "quicknet", "warp", "blink", "blinkblox" } do
 		local mappedLibrary = mappedTemplate:FindFirstChild("Library")
 		assert(mappedLibrary.ClassName == (if id == "blink" or id == "blinkblox" then "Folder" else "ModuleScript"),
 			`library root class changed for {id}`)
-		local children = if id == "quicknet" then quickChildren
-			elseif id == "blink" or id == "blinkblox" then { "Server", "Client", "Types" } else {}
+		local children = if id == "blink" or id == "blinkblox" then { "Server", "Client", "Types" } else {}
 		assert(#mappedLibrary:GetChildren() == #children, `library child count changed for {id}`)
 		for _, name in children do
 			local child = mappedLibrary:FindFirstChild(name)

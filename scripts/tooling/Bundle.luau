@@ -3,7 +3,6 @@ local process = require("@lune/process")
 local serde = require("@lune/serde")
 local Paths = require("./Paths")
 local Identity = require("./Identity")
-local LUNE_VERSION = "0.11.0"
 
 local RESERVE_DIRECTORY = [=[
 $ErrorActionPreference = 'Stop'
@@ -52,9 +51,9 @@ local function build(root, destination)
 	assert(copied.compilerId == source.compilerId and copied.toolingId == source.toolingId, "bundle source parity failed")
 	local manifest = { schemaVersion = 1, status = "complete", compilerId = source.compilerId,
 		toolingId = source.toolingId, files = source.files,
-		entrypoint = "scripts/relay-tools.luau", lune = LUNE_VERSION, cliHosts = { "windows" } }
+		entrypoint = "scripts/relay-tools.luau", lune = source.luneVersion, cliHosts = { "windows" } }
 	fs.writeFile(manifestPath, serde.encode("json", manifest) .. "\n")
 	return manifest
 end
 
-return table.freeze({ build = build, reserveDirectory = reserve, LUNE_VERSION = LUNE_VERSION })
+return table.freeze({ build = build, reserveDirectory = reserve })

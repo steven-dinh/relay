@@ -6,6 +6,19 @@ The [v0.2.0 reference](https://github.com/steven-dinh/relay/blob/v0.2.0/docs/ref
 documents that older release. The [development reference](https://github.com/steven-dinh/relay/blob/main/docs/reference.md)
 tracks ongoing changes on `main`.
 
+## Contents
+
+| Topic | Sections |
+| --- | --- |
+| Support | [Environment and reporting](#environment-support-and-reporting), [common recovery](#common-recovery) |
+| Compatibility | [Upgrade compatibility](#upgrade-compatibility), [protocol and abuse limits](#protocol-and-abuse-limits) |
+| Events | [Events](#events), [ordered unreliable events](#ordered-unreliable-events), [client timestamps](#client-send-timestamps) |
+| Field types | [Primitive fields](#primitive-fields), [numeric formats](#compact-numeric-formats-and-bounded-lengths), [buffers](#bounded-buffers), [quantized vectors and CFrames](#quantized-native-vectors-and-compact-cframes), [RGB8 Color3](#rgb8-color3), [native values](#native-roblox-values), [Instance references](#instance-references), [composable shapes](#composable-shapes), [tagged unions](#tagged-unions), [bit packing](#bit-packing) |
+| Sessions | [Sessions](#sessions), [FIFO batches](#explicit-fifo-batches), [batchers](#reusable-batchers), [paced client batches](#paced-client-batches), [broadcast batches](#shared-broadcast-batchers), [State queues](#latest-unsent-state), [broadcast State](#shared-broadcast-state), [ordered streams](#scheduled-ordered-streams), [listener readiness](#optional-listener-readiness) |
+| Requests | [Requests](#requests) |
+| Admission | [Lifecycle and admission](#lifecycle-and-admission), [outbound byte budgets](#outbound-byte-budgets) |
+| Diagnostics | [Diagnostics and budget inspection](#diagnostics-and-budget-inspection), [traffic and refusal reports](#opt-in-traffic-and-refusal-reports) |
+
 ## Environment, support, and reporting
 
 Download the [latest GitHub release](https://github.com/steven-dinh/relay/releases/latest)
@@ -38,11 +51,10 @@ settings, put `"LuauDontBlockRefinementUnconditionally": "false"` in
 `luau-lsp.fflags.override`. The verifier uses this override with Solver V2 enabled;
 remove it only when the same consumer checks pass without it.
 
-Recorded native installation/compatibility checks include the exact published
-v0.2.0 and one isolated offline candidate on Windows Studio 0.742.0.7421053,
-with one server and two clients.
-Those exact runs set no minimum Studio build or device matrix and do not prove
-every current source tree. No minimum supported Studio version is established.
+Native installation and compatibility checks covered the exact published
+v0.2.0 build and one isolated offline candidate on Windows Studio 0.742.0.7421053,
+with one server and two clients. Those runs establish no minimum Studio build or
+device matrix. They also do not prove every current source tree.
 
 Report ordinary bugs in the [GitHub issue tracker](https://github.com/steven-dinh/relay/issues).
 Include a minimal reproduction, exact Relay tag or commit and whether the source
@@ -96,7 +108,7 @@ the session replacement and full-revision rollback sequence.
 
 ## Protocol and abuse limits
 
-The protocol, size, and admission contract is:
+This section defines Relay's protocol, payload-size, and admission limits.
 
 - **Transport namespaces:** constructor options may select one explicit namespace,
   with at most eight named sessions plus the default per runtime side in one

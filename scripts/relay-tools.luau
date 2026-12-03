@@ -160,7 +160,7 @@ end
 local function resultFromError(operation, message, identity, code, projectId)
 	local action = if code == "InvalidArguments" then USAGE
 		elseif code == "UnsupportedHost" then "Use the qualified Windows host; other hosts need proven native worker discovery and cancellation."
-		elseif code == "ToolExecutionUnavailable" then "Install or repair the pinned Lune 0.11 toolchain, then rerun doctor."
+		elseif code == "ToolExecutionUnavailable" then "Install or repair the pinned Lune toolchain, then rerun doctor."
 		else "Check the manifest path and project configuration, then rerun the command."
 	return newResult(operation, projectId or (if operation == "bundle" or operation == "doctor" then "tooling" else "unknown"), identity,
 		if code == "UnsupportedHost" then "unsupported" else "failed", nil,
@@ -421,14 +421,13 @@ end
 
 local function doctor(project, identity, lunePath)
 	local diagnostics = {}
-	local supportedVersion = string.match(_VERSION, "^Lune (%d+%.%d+%.%d+)") == Bundle.LUNE_VERSION
+	local supportedVersion = string.match(_VERSION, "^Lune (%d+%.%d+%.%d+)") == identity.luneVersion
 	if not supportedVersion then
 		table.insert(diagnostics, diagnostic("UnsupportedLuneVersion", "host.lune",
-			"Relay Tools requires Lune " .. Bundle.LUNE_VERSION .. "; this process is " .. _VERSION,
+			"Relay Tools requires Lune " .. identity.luneVersion .. "; this process is " .. _VERSION,
 			"Install the pinned Lune toolchain and rerun doctor."))
 	end
-	local status = if not supportedVersion then "unsupported"
-		elseif #diagnostics > 0 then "failed" else "passed"
+	local status = if supportedVersion then "passed" else "unsupported"
 	local data = { luneVersion = _VERSION, executable = lunePath, platform = process.os,
 		projectRoot = if project then project.projectRoot else nil,
 		capabilities = { doctor = "passed", schema = "available", policy = "available", compat = "available",
@@ -630,8 +629,8 @@ local ok, errorMessage = pcall(function()
 	if argumentError then stage = "usage"; error(argumentError) end
 	stage = "host"
 	lunePath = WorkerProcess.executable()
-	if operation ~= "doctor" and string.match(_VERSION, "^Lune (%d+%.%d+%.%d+)") ~= Bundle.LUNE_VERSION then
-		error("Relay Tools requires Lune " .. Bundle.LUNE_VERSION .. "; this process is " .. _VERSION)
+	if operation ~= "doctor" and string.match(_VERSION, "^Lune (%d+%.%d+%.%d+)") ~= identity.luneVersion then
+		error("Relay Tools requires Lune " .. identity.luneVersion .. "; this process is " .. _VERSION)
 	end
 	if arguments.project then
 		stage = "project"

@@ -8,16 +8,24 @@ and examples in its tag and source ZIP.
 
 ## Documentation
 
+### Get started
+
 - [Quickstart](https://steven-dinh.github.io/relay/)
 - [API and protocol guide](https://steven-dinh.github.io/relay/guide.html)
-- [Changelog](https://steven-dinh.github.io/relay/changelog.html)
-- [Development API and protocol reference](https://github.com/steven-dinh/relay/blob/main/docs/reference.md)
-- [Benchmarks](https://steven-dinh.github.io/relay/benchmarks.html)
-- [Upgrade compatibility](docs/reference.md#upgrade-compatibility)
-- [Published v0.2.0 API and protocol reference](https://github.com/steven-dinh/relay/blob/v0.2.0/docs/reference.md)
-- [Environment and support](docs/reference.md#environment-support-and-reporting)
-- [Security policy](SECURITY.md)
 - [Examples](examples/README.md)
+
+### API and compatibility
+
+- [Development API and protocol reference](https://github.com/steven-dinh/relay/blob/main/docs/reference.md)
+- [Upgrade compatibility](docs/reference.md#upgrade-compatibility)
+- [Environment and support](docs/reference.md#environment-support-and-reporting)
+- [Published v0.2.0 API and protocol reference](https://github.com/steven-dinh/relay/blob/v0.2.0/docs/reference.md)
+
+### Project information
+
+- [Changelog](https://steven-dinh.github.io/relay/changelog.html)
+- [Benchmarks](https://steven-dinh.github.io/relay/benchmarks.html)
+- [Security policy](SECURITY.md)
 - [Relay Tools development integration](scripts/tooling/README.md)
 
 ## Install Relay
@@ -80,7 +88,7 @@ return definition
 
 Use the [server](examples/reliable-events/Server.server.luau) and
 [client](examples/reliable-events/Client.client.luau) scripts as a starting
-point; both show listener and session cleanup. See [all examples](examples/README.md)
+point. Both show listener and session cleanup. See [all examples](examples/README.md)
 for more patterns.
 
 ## Protocol and abuse limits
@@ -91,24 +99,35 @@ abuse-limit contract](docs/reference.md#protocol-and-abuse-limits).
 
 ## Contributing
 
-Run the foundation verifier with `lune run scripts/verify-foundation.luau`.
+On a clean checkout, use the pinned tools and prepare the benchmark inputs as in
+[CI](.github/workflows/ci.yml). With Rokit v1.2.0 installed, run from the
+repository root:
+
+```sh
+rokit install
+lune run scripts/acquire-benchmark-libraries.luau --all
+lune run scripts/generate-benchmark-adapters.luau --all
+lune run scripts/verify-foundation.luau
+```
+
 For an advisory first check during development, use
 `lune run scripts/verify-foundation.luau --first --dry-run`, then omit `--dry-run`
 to execute the displayed plan. Selection uses the net worktree diff against
 HEAD and includes untracked files. The plan prints its mappings and reasons.
 Unknown files, deletions, renames and an empty change set fall back to the full gate.
-Always run the default full command before completion; advisory checks do not
+Always run the default full command before completion. Advisory checks do not
 replace correctness, package, build, CI or independent review requirements.
 
-Each non-dry-run invocation reserves an ignored `.tmp/verification/` directory. It records
-the revision, dirty source fingerprint, checks actually run and passed/failed,
-blocked or skipped stages in `report.json`. Successful runs remove their own
-generated artifacts; failed runs retain them. Interrupted runs may leave owned
-directories for inspection. Clean up only the exact completed run directory.
+Each invocation without `--dry-run` reserves an ignored `.tmp/verification/`
+directory. Its `report.json` records the revision, dirty source fingerprint and
+each check with its status, including passed, failed, blocked or skipped.
+Successful runs remove generated artifacts. Failed runs retain them.
+Interrupted runs may leave owned directories for inspection. Clean up only the
+exact completed run directory.
 Public-type checks preserve pinned, hash-verified definitions, positive/negative
 fixtures and example analysis, with their own isolated sourcemaps. The legacy
 definitions cache is read-only. Verification does not launch Studio or qualify
-benchmark measurements; native checks require a coordinated quiet window.
+benchmark measurements. Native checks require a coordinated quiet window.
 
 ## License
 

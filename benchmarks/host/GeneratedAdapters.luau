@@ -173,6 +173,11 @@ local function generate(id)
 				elseif id == "netray-compile" then { "compile", stagedSchema, "--out-dir", passOutput }
 				else { stagedSchema }
 			run(executable, arguments)
+			if id == "netray-compile" then
+				-- NetRay also exports schema and build metadata beside the runtime modules.
+				fs.removeFile(`{passOutput}/Schema.idl`)
+				fs.removeFile(`{passOutput}/CompileInfo.txt`)
+			end
 			outputs[pass] = passOutput
 			hashes[pass] = outputHashes(id, passOutput, false)
 			-- Cross the timestamp precision boundary before checking reproducibility.

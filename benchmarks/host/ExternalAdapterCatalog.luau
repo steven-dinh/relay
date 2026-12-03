@@ -14,16 +14,7 @@ local DEFINITIONS = table.freeze({
 		broadcastMode = "AdapterFanOut",
 		intentionalAddedDeliveryFrames = 1,
 		adapterPath = "adapters/quicknet/init.luau",
-		library = table.freeze({
-			["$path"] = "vendor/quicknet/src/QuickNet.luau",
-			Config = table.freeze({ ["$path"] = "vendor/quicknet/src/QuickNet/Config.luau" }),
-			DataTypes = table.freeze({ ["$path"] = "vendor/quicknet/src/QuickNet/DataTypes.luau" }),
-			Enums = table.freeze({ ["$path"] = "vendor/quicknet/src/QuickNet/Enums.luau" }),
-			EnumsToNativeTypes = table.freeze({ ["$path"] = "vendor/quicknet/src/QuickNet/EnumsToNativeTypes.luau" }),
-			Parser = table.freeze({ ["$path"] = "vendor/quicknet/src/QuickNet/Parser.luau" }),
-			Serialize = table.freeze({ ["$path"] = "vendor/quicknet/src/QuickNet/Serialize.luau" }),
-			Types = table.freeze({ ["$path"] = "vendor/quicknet/src/QuickNet/Types.luau" }),
-		}),
+		library = table.freeze({ ["$path"] = "vendor/quicknet/src" }),
 	}),
 	bytenet = table.freeze({
 		integrationKind = "Runtime",

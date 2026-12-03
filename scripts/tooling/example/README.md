@@ -16,10 +16,9 @@ lune run scripts/relay-tools.luau check --project "/work/My Relay Project/relay-
 lune run scripts/relay-tools.luau test --project "/work/My Relay Project/relay-tools.json"
 ```
 
-The integrated CLI currently requires Windows and the pinned Lune 0.11.0 toolchain. The project folder can
-live anywhere; the command still needs the Relay checkout's tool script. You can
-instead build a private tool bundle, then invoke that bundle by its absolute
-path:
+The integrated CLI requires Windows and the Lune version in Relay's `rokit.toml`.
+The project folder can live anywhere. Run the checkout's tool script or
+build a private tools bundle and invoke it by its absolute path.
 
 ```sh
 lune run scripts/relay-tools.luau bundle --output "/work/Relay Tools"

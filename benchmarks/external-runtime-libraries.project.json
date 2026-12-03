@@ -7,16 +7,7 @@
         "$className": "Folder",
         "Libraries": {
           "$className": "Folder",
-          "QuickNet": {
-            "$path": "vendor/quicknet/src/QuickNet.luau",
-            "Config": { "$path": "vendor/quicknet/src/QuickNet/Config.luau" },
-            "DataTypes": { "$path": "vendor/quicknet/src/QuickNet/DataTypes.luau" },
-            "Enums": { "$path": "vendor/quicknet/src/QuickNet/Enums.luau" },
-            "EnumsToNativeTypes": { "$path": "vendor/quicknet/src/QuickNet/EnumsToNativeTypes.luau" },
-            "Parser": { "$path": "vendor/quicknet/src/QuickNet/Parser.luau" },
-            "Serialize": { "$path": "vendor/quicknet/src/QuickNet/Serialize.luau" },
-            "Types": { "$path": "vendor/quicknet/src/QuickNet/Types.luau" }
-          },
+          "QuickNet": { "$path": "vendor/quicknet/src" },
           "Satset": { "$path": "vendor/satset/src" },
           "Warp": { "$path": "vendor/warp/src" },
           "ByteNet": { "$path": "vendor/bytenet/src" },

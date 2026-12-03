@@ -16,9 +16,10 @@ copied outside this checkout before running the project-rooted CLI.
 ## Install and check a filesystem project
 
 These steps apply to both the v0.3.1 source ZIP and a checkout of `main`.
-The integrated CLI supports Windows with Lune 0.11.0 and PowerShell. The legacy
-commands remain available on other hosts. From the selected source root, prepare
-a tools directory at a new destination (spaces are supported).
+The integrated CLI supports Windows with the Lune version pinned in the selected
+source's `rokit.toml` and PowerShell. The legacy commands remain available on
+other hosts. From the selected source root, prepare a tools directory at a new
+destination (spaces are supported).
 
 ```powershell
 lune run scripts/relay-tools.luau doctor
@@ -119,16 +120,17 @@ that the current Studio editor source matches the captured filesystem source.
 These internal development modules are outside the Relay runtime and Wally package.
 The existing individual commands remain supported.
 
-Project.validate accepts one schemaVersion 1 project, with id and a project-relative
-schema .luau path. Optional policy, workload and baseline name .luau modules;
-typescript names an owned .d.ts output; tests lists at most 32 .luau scenarios.
-maxBytesPerSecond requires workload and a finite non-negative limit.
+`Project.validate` accepts one project with `schemaVersion` set to `1`, an `id`,
+and a project-relative `.luau` path for `schema`. Optional `policy`, `workload`,
+and `baseline` fields name `.luau` modules. `typescript` names an owned `.d.ts`
+output. `tests` lists up to 32 `.luau` scenarios. `maxBytesPerSecond` requires
+`workload` and a finite, non-negative limit.
 
-The optional required list contains schema, policy, compat, budget, tests or
-typescript. Schema is always required. By default schema and configured
-policy/compat/budget checks are required; testing and TypeScript are explicit.
-A host resolves real paths within the selected project root. Lexical path validation
-does not sandbox trusted Luau imports.
+The optional `required` list accepts `schema`, `policy`, `compat`, `budget`,
+`tests`, or `typescript`. `schema` is always required. By default, `schema` and
+configured `policy`, `compat`, and `budget` checks are required. `tests` and
+`typescript` require explicit opt-in. Hosts resolve real paths within the selected
+project root. Lexical path validation does not sandbox trusted Luau imports.
 
 Result.new builds a versioned operation result with projectId, compilerId, toolingId,
 sourceId, host (cli/studio), runId, status, diagnostics, artifacts and optional data.

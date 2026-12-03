@@ -19,7 +19,7 @@ end
 
 local lock = serde.decode("json", fs.readFile("benchmarks/libraries.lock.json"))
 assert(Acquisition.validateLock(lock) == lock, "lock validation did not preserve the canonical value")
-assert(lock.libraries[1].tagRevision == "e499567d5dab959cb969a548eaa0d74f2d4da1cd",
+assert(lock.libraries[1].tagRevision == "a1c8dda393136f8175ca1a97171250d58709805a",
 	"QuickNet release tag revision changed")
 assert(lock.libraries[5].id == "suphi-packet"
 	and lock.libraries[5].license == "LicenseRef-Suphi-Packet-Grant",
@@ -38,8 +38,8 @@ assert(string.find(acquisitionSource, 'require("@lune/net")', 1, true) == nil
 local expectedAssetBytes = {
 	zap = 1036611,
 	blink = 5365729,
-	["netray-compile"] = 5342234,
-	blinkblox = 5889752,
+	["netray-compile"] = 5349938,
+	blinkblox = 6854535,
 }
 for _, library in ipairs(lock.libraries) do
 	if library.kind == "CodegenTool" then
@@ -208,15 +208,15 @@ do
 end
 
 local expected = {
-	quicknet = "b8736b85bea0951be7932fa8e15d357952dffa02",
-	satset = "4c30f8ae689e8b286b6526a4186d26f896b8d908",
+	quicknet = "d4eade71bab087c878483f466d0d8b43f3d7ce38",
+	satset = "95c7858e6e6afc28c819ae26cf2b66bafe02d034",
 	warp = "0b1304f4c578943e23ed1919e35f0bdc536b3f6a",
 	bytenet = "d8262827b573efad10593c7d1dae451a78fe98b5",
 	["suphi-packet"] = "ec86397bd6a67a002b868ae8f5a72d62eeb38c4a",
 	zap = "8cd17ab78192217600eec6f688ed8f8aab18d707",
 	blink = "86b04ef50101fea622f7b701eaf936924040e5cd",
-	["netray-compile"] = "20ff4d6a2ca05c3cdbc05f7765182cd8c2df5c89",
-	blinkblox = "1db8e6ef8bc17a35a7cd830e6727247e02ae7a3a",
+	["netray-compile"] = "d355c385a1dc9a2ae10f709db3e7cef934397491",
+	blinkblox = "d0b5b3746ead5f3dbe5443d7fd6390fb18eae9c6",
 }
 
 local runtimeCount = 0
@@ -494,7 +494,7 @@ for key in pairs(libraries) do
 	expectedLibraryKeys[key] = nil
 end
 assert(next(expectedLibraryKeys) == nil, "a runtime library mapping is missing")
-assert(libraries.QuickNet["$path"] == "vendor/quicknet/src/QuickNet.luau", "QuickNet entry mapping changed")
+assert(libraries.QuickNet["$path"] == "vendor/quicknet/src", "QuickNet entry mapping changed")
 assert(libraries.Satset["$path"] == "vendor/satset/src", "Satset mapping changed")
 assert(libraries.Warp["$path"] == "vendor/warp/src", "Warp mapping changed")
 assert(libraries.ByteNet["$path"] == "vendor/bytenet/src", "ByteNet mapping changed")
