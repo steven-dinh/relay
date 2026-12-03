@@ -201,6 +201,11 @@ do
 	local idleClear = assert(latest(runtime, compiled.events.Output.id, "broadcast"))
 	local _, _, idleValues = decodeFire(compiled.events.Output, idleClear)
 	assert(idleValues[3] == nil and idle:GetStatus().state == "Idle", "Idle Clear is sent explicitly")
+	assert(idle:Set(7))
+	runtime:advance(0)
+	local restartedFire = assert(latest(runtime, compiled.events.Output.id, "broadcast"))
+	local _, _, restarted = decodeFire(compiled.events.Output, restartedFire)
+	assert(restarted[3] == 7, "the first Set after Clear returns to Idle sends on the next step")
 	server:Destroy()
 end
 

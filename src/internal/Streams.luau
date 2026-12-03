@@ -288,6 +288,7 @@ local function arm(record, owner, deadline, deadlineKind)
 				cancelTimer(record)
 				record.current = nil
 				record.last = nil
+				record.lastAttemptLocal = nil
 				record.pendingClear = false
 				record.stopPending = false
 				record.state = "Idle"
