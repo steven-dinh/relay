@@ -122,6 +122,10 @@ local oldRequestBytes = table.pack(Frame.compile(oldCompiled.requests.Inspect.re
 assert(newRequestBytes[1] and oldRequestBytes[1], "request payload encoding failed")
 sameEncoding(newRequestBytes, oldRequestBytes, "request")
 
+local legacyField = { name = "enabled", type = "boolean" }
+local copiedFields = s.fields(legacyField)
+legacyField.name = "changed"
+assert(copiedFields[1].name == "enabled" and table.isfrozen(copiedFields[1]))
 local rawChild = { type = "boolean" }
 local nested = s.fields({ child = s.array(rawChild, 2) })
 assert(nested[1] ~= rawChild and nested[1].element == rawChild and not table.isfrozen(rawChild),

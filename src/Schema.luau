@@ -357,13 +357,13 @@ local function normalizeFields(...: unknown): any
         local kind = rawget(entry, "type")
         if type(name) == "string" and type(kind) == "string" then
             assertSmallRecord(entry, "legacy field record has too many keys")
-            output[index] = entry
+            output[index] = table.freeze(table.clone(entry))
         else
             local fieldName, shape = oneNamedShape(entry, "field entry must be a plain table")
             output[index] = field(fieldName, shape)
         end
     end
-    return ordered(table.unpack(output, 1, count)) :: any
+    return table.freeze(output)
 end
 
 local function fields<P...>(...: P...): FieldTypes<P...>
@@ -654,15 +654,12 @@ local function enum<P...>(...: P...): { read type: "enum", read values: EnumValu
             label, ordinal = next(source, label)
         end
         assert(labelCount > 0, "enum requires at least one label")
-        local values = table.create(labelCount)
         for index = 1, labelCount do
-            local value = byOrdinal[index]
-            assert(value ~= nil, "enum ordinals must be dense")
-            values[index] = value
+            assert(byOrdinal[index] ~= nil, "enum ordinals must be dense")
         end
-        return table.freeze({ type = "enum" :: "enum", values = ordered(table.unpack(values, 1, labelCount)) }) :: any
+        return table.freeze({ type = "enum" :: "enum", values = table.freeze(byOrdinal) }) :: any
     end
-    return table.freeze({ type = "enum" :: "enum", values = ordered(table.unpack(arguments, 1, count)) }) :: any
+    return table.freeze({ type = "enum" :: "enum", values = ordered(...) }) :: any
 end
 
 type ArraySignature =
