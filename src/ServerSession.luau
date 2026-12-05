@@ -2621,10 +2621,41 @@ local function create(definition, options)
                 readinessByteIndex = math.floor(bit / 8) + 1
                 readinessBitValue = 2 ^ (bit % 8)
             end
-            local eventHandle = {
-                Send = function(_, player, ...)
+            local sendToPlayer
+            if not event.usesCodec and #event.fields == 5 and diagnostics.traffic == nil and outboundBytes == nil
+                and not event.hasReferences and not event.ordered and event.delivery == "Reliable" then
+                local id, row, totals = event.id, diagnostics.byId[event.id], diagnostics.counters
+                local function fireFive(player, first, second, third, fourth, fifth)
+                    remote:FireClient(player, id, first, second, third, fourth, fifth)
+                end
+                sendToPlayer = function(_, player, ...)
+                    if state ~= "Started" then
+                        return false, failure(if state == "Destroyed" then "Destroyed" else "NotStarted")
+                    end
+                    if not (roster[player] ~= nil and player.Parent == players) and not currentPlayer(player) then
+                        return false, failure("InvalidPlayer")
+                    end
+                    local valid, first, second, third, fourth, fifth = validate(...)
+                    if not valid then return false, failure("InvalidPayload") end
+                    if not checkIntegrity() then return false, failure("Destroyed") end
+                    if not pcall(fireFive, player, first, second, third, fourth, fifth) then
+                        count("transportFailures", row, id, "Reliable")
+                        checkIntegrity()
+                        return false, failure("TransportFailure")
+                    end
+                    if diagnosticsActive then
+                        if totals.sendHandoffs < 4_294_967_295 then totals.sendHandoffs += 1 end
+                        if row.sendHandoffs < 4_294_967_295 then row.sendHandoffs += 1 end
+                    end
+                    return true, nil, 1
+                end
+            else
+                sendToPlayer = function(_, player, ...)
                     return send(event, validate, true, player, ...)
-                end,
+                end
+            end
+            local eventHandle = {
+                Send = sendToPlayer,
                 Broadcast = function(_, ...)
                     return send(event, validate, false, nil, ...)
                 end,

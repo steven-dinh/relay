@@ -141,6 +141,51 @@ expectError("Destroyed", server.events.Input1:Connect(false))
 expectError("Destroyed", server:Start())
 assert(runtime.connections == 0 and #runtime.storage:GetChildren() == 0)
 
+-- Reliable five-field targeted sends preserve normalized values and handoff accounting.
+do
+    local rt = Runtime.new()
+    local target = rt:addPlayer()
+    local Vector3 = require("@lune/roblox").Vector3
+    local fiveFieldDefinition = assert(Definition.define({ name = "FiveFieldSendTest", version = 1, events = {
+        State = { id = 1, direction = "ServerToClient", fields = {
+            { name = "sequence", type = "u32" },
+            { name = "entityId", type = "u16" },
+            { name = "position", type = "Vector3F32", minimum = -1024, maximum = 1024 },
+            { name = "yaw", type = "f32", minimum = -180, maximum = 180 },
+            { name = "health", type = "u8", maximum = 100 },
+        } },
+    } }))
+    local session = assert(rt.server.create(fiveFieldDefinition, options()))
+    assert(session:Start())
+
+    local negativeZero = -1 / math.huge
+    local result = table.pack(session.events.State:Send(target, 7, 9,
+        Vector3.new(negativeZero, -2, 3), negativeZero, 80))
+    assert(result.n == 3 and result[1] and result[2] == nil and result[3] == 1,
+        "targeted Send reports one recipient")
+    assert(#rt.fires == 1 and rt.fires[1].kind == "target" and rt.fires[1].player == target)
+    local values = rt.fires[1].values
+    assert(values.n == 6 and values[1] == 1 and values[2] == 7 and values[3] == 9
+        and values[4] == Vector3.new(0, -2, 3) and 1 / values[4].X == math.huge
+        and values[5] == 0 and 1 / values[5] == math.huge and values[6] == 80,
+        "targeted handoff preserves arity and normalized payload values")
+
+    expectError("InvalidPlayer", session.events.State:Send({}, 7, 9, Vector3.new(0, -2, 3), 0, 80))
+    expectError("InvalidPayload", session.events.State:Send(target, "bad", 9, Vector3.new(0, -2, 3), 0, 80))
+    expectError("InvalidPayload", session.events.State:Send(target, 7, 9, Vector3.new(0, -2, 3), 181, 80))
+    expectError("InvalidPayload", session.events.State:Send(target, 7, 9, Vector3.new(0, -2, 3), 0))
+    expectError("InvalidPayload", session.events.State:Send(target, 7, 9, Vector3.new(0, -2, 3), 0, 80, 1))
+    assert(#rt.fires == 1, "invalid recipients and payloads never reach transport")
+
+    rt.throwFire = true
+    expectError("TransportFailure", session.events.State:Send(target, 7, 9, Vector3.new(0, -2, 3), 0, 80))
+    rt.throwFire = false
+    local diagnostics = session:GetDiagnostics()
+    assert(diagnostics.events.State.sendHandoffs == 1 and diagnostics.events.State.transportFailures == 1,
+        "only successful handoff increments sendHandoffs")
+    session:Destroy()
+end
+
 -- Ownership conflicts concern direct children of any class, not nested names.
 runtime = Runtime.new()
 local container = runtime.newInstance("Folder")
