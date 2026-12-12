@@ -69,6 +69,8 @@ The local queue at `.tmp/roadmap-20261011/ROADMAP.md` and its `BLINKBLOX.md` acc
 
 ## Verification and repository hygiene
 
+- [Windows CI](.github/workflows/ci.yml) checks the Rokit release archive against its pinned SHA-256 before extracting it with PowerShell. Keep the [workflow contract](scripts/verify-foundation.luau) in sync with the install step.
+
 Start with the focused check in the ownership map. For foundation changes, run the full [foundation verifier](scripts/verify-foundation.luau). It checks the tracked file inventory and confirms every top-level Luau test is scheduled once or has a manual classification before running child tests. The registration contract is covered by [verification workflow tests](tests/verification-workflow.luau). The verifier also builds the main [native proof place](tests/studio/reliable-events.project.json). On a clean checkout, the [CI workflow](.github/workflows/ci.yml) gives the pinned setup and generation steps. Run the [Studio proof wrapper](tests/studio-reliable-events.luau) to verify Roblox scheduling and transport with a run-owned place. Record the source, build, workload and observed result when citing a native run.
 
 [Wally configuration](wally.toml) owns the package manifest. The package is private and its runtime lives in [src/](src/). [SECURITY.md](SECURITY.md) owns disclosure and support policy. For an older qualification, the [previous contributor record](https://github.com/steven-dinh/relay/blob/1f4c90e31408f7df7b1da817d43111fc60a9b1b7/context.md#verification-and-repository-hygiene) indexes the source-specific receipts, failed attempts and scope limits. The same record is available offline with `git show 1f4c90e:context.md`.

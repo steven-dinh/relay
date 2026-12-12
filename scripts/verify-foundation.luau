@@ -909,10 +909,20 @@ assert(keyCount(checkoutStep["with"]) == 1 and checkoutStep["with"]["persist-cre
 local rokitStep = verifyJob.steps[2]
 assert(keyCount(rokitStep) == 3, "CI Rokit step shape changed")
 assert(rokitStep.name == "Install Rokit tools", "CI Rokit step changed")
-assert(rokitStep.uses == "CompeyDev/setup-rokit@1d9390883f7ebce19d48f5b8d006e11d387c92ab", "CI Rokit action must remain pinned")
-assert(keyCount(rokitStep["with"]) == 2, "CI Rokit inputs changed")
-assert(rokitStep["with"].version == "v1.2.0", "CI Rokit version must remain pinned")
-assert(rokitStep["with"].cache == false, "setup-rokit cache must remain disabled")
+assert(keyCount(rokitStep.env) == 1 and rokitStep.env.GITHUB_TOKEN == "${{ github.token }}", "CI Rokit authentication changed")
+assert(rokitStep.run == [[
+$archive = "$env:RUNNER_TEMP\rokit.zip"
+$bin = "$HOME\.rokit\bin"
+Invoke-WebRequest -Uri 'https://github.com/rojo-rbx/rokit/releases/download/v1.2.0/rokit-1.2.0-windows-x86_64.zip' -OutFile $archive
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'f9ba1704014ff67d51e8005f605955c7c26d2429a5312a9419dc477fc310e96d') {
+    throw 'Rokit archive checksum mismatch'
+}
+Expand-Archive -LiteralPath $archive -DestinationPath $bin
+$bin >> $env:GITHUB_PATH
+& "$bin\rokit.exe" authenticate github --token $env:GITHUB_TOKEN
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& "$bin\rokit.exe" install --no-trust-check
+]], "CI must verify the pinned Rokit archive and install the manifest tools with PowerShell")
 
 local acquisitionStep = verifyJob.steps[3]
 assert(keyCount(acquisitionStep) == 2, "CI acquisition step shape changed")

@@ -20,10 +20,20 @@ jobs:
           persist-credentials: false
 
       - name: Install Rokit tools
-        uses: CompeyDev/setup-rokit@1d9390883f7ebce19d48f5b8d006e11d387c92ab # v0.2.1
-        with:
-          version: v1.2.0
-          cache: false
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $archive = "$env:RUNNER_TEMP\rokit.zip"
+          $bin = "$HOME\.rokit\bin"
+          Invoke-WebRequest -Uri 'https://github.com/rojo-rbx/rokit/releases/download/v1.2.0/rokit-1.2.0-windows-x86_64.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'f9ba1704014ff67d51e8005f605955c7c26d2429a5312a9419dc477fc310e96d') {
+              throw 'Rokit archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bin
+          $bin >> $env:GITHUB_PATH
+          & "$bin\rokit.exe" authenticate github --token $env:GITHUB_TOKEN
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$bin\rokit.exe" install --no-trust-check
 
       - name: Acquire benchmark libraries
         run: lune run scripts/acquire-benchmark-libraries.luau --all
