@@ -638,20 +638,21 @@ do
 	server:Destroy()
 end
 
--- Removal keeps the survivor's original first-dirty expiry.
-do
+-- The survivor expires before the next affordable retry after removal.
+for _, options in { { deferOutbound = true }, { deferOutbound = true, progress = "Independent" } } do
 	local runtime, server, player = setup(9, 18)
-	local state = assert(server:CreateState({ player }, 0.05, { deferOutbound = true }))
+	local state = assert(server:CreateState({ player }, 0.05, options))
 	assert(state.events.ReliableState:Put(1, "Normal", 1))
 	assert(state.events.UnreliableState:Put(2, "Normal", 2))
 	runtime:advance(0.05)
-	runtime:advance(0.9)
+	assert(state:GetStatus().lastFlush.error.code == "OutboundRateLimited")
+	runtime:advance(0.92)
 	assert(state.events.ReliableState:Remove(1))
-	runtime:advance(0.05)
+	runtime:advance(1 - runtime.now)
 	local status = state:GetStatus()
 	assert(status.pendingKeys == 0 and status.lastFlush.report.expired == 1
 		and #runtime.fires == 0 and runtime:activeTimers() == 0,
-		"a survivor removed at the original age limit expires without a late handoff")
+		"removal preserves the survivor's original expiry even when service would run later")
 	server:Destroy()
 end
 

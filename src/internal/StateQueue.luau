@@ -411,9 +411,9 @@ local function recipientPendingCount(record, recipientIndex)
 	return count
 end
 
-local function retryDeadline(record, owner, bytes, now)
-	local expiry = earliestExpiry(record)
-	if owner.retryAfter == nil then return if record.independent then nil else expiry end
+local function retryDeadline(record, owner, bytes, now, expiryDeadline)
+	local expiry = if record.independent then nil else expiryDeadline or earliestExpiry(record)
+	if owner.retryAfter == nil then return expiry end
 	if record.independent then
 		local retryDeadline = nil
 		local reliable, unreliable, filtered
@@ -467,7 +467,7 @@ local function bringRetryForward(record, owner, now, expiryDeadline)
 	local bytes = if record.independent then 0 else selectedPacketBytes(record, now)
 	if not record.independent and bytes == 0 then return end
 	if owner.retryAfter == nil then return end
-	local deadline = retryDeadline(record, owner, bytes, now)
+	local deadline = retryDeadline(record, owner, bytes, now, expiryDeadline)
 	if record.independent then
 		if deadline ~= nil and (record.serviceDeadline == nil or deadline < record.serviceDeadline) then
 			scheduleIndependentService(record, deadline, expiryDeadline)
@@ -475,7 +475,6 @@ local function bringRetryForward(record, owner, now, expiryDeadline)
 		return
 	end
 	if deadline == nil then return end
-	if expiryDeadline ~= nil and expiryDeadline < deadline then deadline = expiryDeadline end
 	if record.serviceDeadline == nil or deadline < record.serviceDeadline then
 		scheduleAt(record, deadline)
 	end
@@ -1067,7 +1066,7 @@ local function create(owner, audience, flushAfter, deferOutbound, broadcast, ind
 						cancelTimer(record)
 						record.serviceDeadline = nil
 					elseif record.deferOutbound then
-						bringRetryForward(record, currentOwner, currentOwner.now(), earliestExpiry(record))
+						bringRetryForward(record, currentOwner, currentOwner.now())
 					end
 					return true, nil
 				end,
@@ -1138,7 +1137,7 @@ local function prune(owner, player)
 					cancelTimer(record)
 					record.serviceDeadline = nil
 				elseif record.deferOutbound then
-					bringRetryForward(record, owner, owner.now(), earliestExpiry(record))
+					bringRetryForward(record, owner, owner.now())
 				end
 			end
 		else
@@ -1163,7 +1162,7 @@ local function prune(owner, player)
 						cancelTimer(record)
 						record.serviceDeadline = nil
 					else
-						bringRetryForward(record, owner, owner.now(), earliestExpiry(record))
+						bringRetryForward(record, owner, owner.now())
 					end
 				end
 			end
