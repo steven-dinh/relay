@@ -858,10 +858,13 @@ end
 			fixtureRuntime.now = if pattern == "expired" or pattern == "mixed" and key <= math.floor(keyCount / 2) then 0 else 0.5
 			assert(handles[(key - 1) % laneCount + 1].events.Value:Put(key, "Low", key))
 		end
-		if pattern == "clean" then
-			for _, handle in handles do assert(handle:Flush()); assert(handle:Flush()) end
+		for index, handle in handles do
+			if pattern == "clean" or (pattern == "cleanTarget" and index == 1) then
+				assert(handle:Flush())
+				assert(handle:Flush())
+			end
 		end
-		fixtureRuntime.now = 1
+		fixtureRuntime.now = if pattern == "cleanTarget" then 1.5 else 1
 		local reads = 0
 		for _, record in fixtureOwner.states do
 			local original = record.keys
@@ -877,24 +880,22 @@ end
 		local putOk, putProblem = handles[1].events.Value:Put(1, "Normal", 77)
 		for _, entry in originals do entry[1].keys = entry[2] end
 		assert(putOk, putProblem and putProblem.code)
-		local state = { stateBytes = fixtureOwner.stateBytes, states = {} }
-		for _, record in fixtureOwner.states do
-			state.states[#state.states + 1] = {
-				activeKeys = record.activeKeys, pendingKeys = record.pendingKeys, pendingBodyBytes = record.pendingBodyBytes,
-			}
-		end
+		local state = snapshot({ owner = fixtureOwner, runtime = fixtureRuntime, lanes = handles })
 		module.destroy(fixtureOwner)
 		return reads - (if keyCount > 0 then 1 else 0), state
 	end
 
 	for _, laneCount in { 1, 4 } do
 		for _, keyCount in { 0, 1, 16, 64 } do
-			for _, pattern in { "fresh", "expired", "mixed", "clean" } do
+			for _, pattern in { "fresh", "expired", "mixed", "clean", "cleanTarget" } do
 				local referenceReads, expected = countPutReads(referenceSource, keyCount, laneCount, pattern)
 				local candidateReads, actual = countPutReads(queueSource, keyCount, laneCount, pattern)
 				same(expected, actual, "counted Put accounting")
-				assert(referenceReads == 2 * keyCount and candidateReads == keyCount,
-					`D13 {keyCount}keys/{laneCount}lanes/{pattern}: expected 2K versus K owner key reads`)
+				local expectedReads = if pattern == "clean" then 0
+					elseif pattern == "cleanTarget" then keyCount - math.ceil(keyCount / laneCount)
+					else keyCount
+				assert(referenceReads == 2 * keyCount and candidateReads == expectedReads,
+					`D13 {keyCount}keys/{laneCount}lanes/{pattern}: expected {expectedReads} expiry reads, got {candidateReads}`)
 				countCases += 1
 				referenceVisits += referenceReads
 				candidateVisits += candidateReads

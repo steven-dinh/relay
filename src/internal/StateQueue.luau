@@ -747,6 +747,7 @@ local function submit(record, eventName, key, priority, ...)
 	local lanes = owner.states
 	for laneIndex = 1, #lanes do
 		local lane = lanes[laneIndex]
+		if lane.pendingKeys == 0 then continue end
 		for keyIndex = 1, #lane.keys do
 			local candidate = lane.keys[keyIndex]
 			if candidate.body ~= nil then
