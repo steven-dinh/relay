@@ -13,6 +13,32 @@ $node = Join-Path $env:RELAY_PROFILE_RUNTIME 'node/bin/node.exe'
 
 Omit `MARKER` to skip marker extraction. When filtering a viewer timer whose name starts with `::`, pass the base name without that prefix; this matches the retained reports' canonical marker argument. The output path must be new. Errors, unsupported dumps, malformed containers, and empty captures return nonzero without producing a measurement report. Keep the original input and outputs as separate files.
 
+To extract several exact timers in one pass, pass `--markers` followed by their names:
+
+```powershell
+& $node benchmarks/profiling/html/extract-network.mjs INPUT.html NEW-OUTPUT.json --markers `
+  'RelayQuickCPU/<token>/1/sv' 'RelayQuickCPU/<token>/1/sh' `
+  'RelayQuickCPU/<token>/1/ct' 'RelayQuickCPU/<token>/1/fs'
+```
+
+This selection matches only the listed timer names after stripping at most one leading `::` from both names; it does not expand `UiIdle` ordinals. Each execution includes its canonical `name`. The original single `MARKER` mode continues to select the exact root and its bounded `::UiIdle_01` through `::UiIdle_64` children. The receiver creates a separate root and token, so use its reported names (`rt`, `rv`, and `rd`) when parsing a server capture. A marker interval is usable only when `closed` is true and `invalidReason` is absent. Mismatched exits, nested timer mismatches, reversed intervals, and backward same-thread timestamps leave `closed: false` and retain any attempted exit location and time with its reason. A timestamp reset conservatively invalidates active scopes and a selected scope starting on the reset; later scopes use the new timestamp baseline.
+
+For a LibMP State burst with one transport probe enabled, use each sender round's `cpuCapture.exactMarker` from the archived `quick-result.json` as the root. Select the handoff (`sh`), transport check (`ct`), and that probe's exact suffix for all three rounds. The probe suffixes map to `transport.descriptor` (`dv`), `transport.names` (`ln`), `transport.identity` (`ci`), and `transport.empty` (`em`). The enclosing scope intervals in `markerExecutions` let you check that the probe is inside `ct` and `sh`; these names are path components, not separate timer records with expanded labels.
+
+```powershell
+$archive = Get-Content .tmp/quick-archive/quick-result.json -Raw | ConvertFrom-Json
+$probeSuffix = 'dv' # choose ln, ci, or em for that probe
+$markers = foreach ($round in $archive.result[0].rounds) {
+  $root = $round.cpuCapture.exactMarker
+  "$root/sh"
+  "$root/ct"
+  "$root/$probeSuffix"
+}
+& $node benchmarks/profiling/html/extract-network.mjs INPUT.html NEW-OUTPUT.json --markers $markers
+```
+
+Read the output's `markerExecutions[].name`, `startMilliseconds`, `endMilliseconds`, and `closed` fields. The surrounding markers are useful for confirming the nesting and duration boundary. Network events inside the send scopes do not represent these client-side CPU durations.
+
 The supported runtime bundles pair Node 24.19.0 or 24.22.1 with its SHA-256-pinned Python 3.12.14 executable listed in `runtime.mjs`. Reports record which executable pair ran. Playwright 1.62.1 and Chromium revision 1234 are loaded from that runtime. The external anchor is pinned by full-file hash as well as the viewer, Tools, and raw-format-5 identities. No dependencies or assets are downloaded.
 
 The configured runtime directory, installed Playwright package tree, and installed Chromium binary are trusted host inputs. Node and Python executables plus the anchor HTML are checked by SHA-256. Playwright and Chromium version checks confirm their reported versions, but do not hash the full package tree or browser files. The boundary protects against untrusted dump data under this host-trust model.

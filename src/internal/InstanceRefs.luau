@@ -1,7 +1,8 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
 local FORMAT = 4
 local HEADER_BYTES = 4
-local MAXIMUM_REFERENCES = 16
-local REFERENCE_BYTES = 8
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
 local CLASSES = table.freeze({
 	Instance = true,
 	BasePart = true,

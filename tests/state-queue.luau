@@ -1,23 +1,10 @@
 local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
 local Relay = require("../src")
 local Definition = require("../src/Definition")
 local BatchFrame = require("../src/internal/BatchFrame")
-local Diagnostics = require("../src/internal/Diagnostics")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		require = function(path)
-			assert(path == "./CompositeCodec")
-			return CompositeCodec
-		end,
-	},
-	injectGlobals = true,
-})()
+local Modules = require("./support/SessionModules")
+local Frame = require("./support/NativeCodec").loadFrame()
 
 local schema = Relay.schema
 local bigFields = {}
@@ -102,19 +89,7 @@ local function newFixture(direction, source)
 		end,
 		cancel = function(timer) timer.cancelled = true end,
 	}
-	local StateQueue = luau.load(source or fs.readFile("src/internal/StateQueue.luau"), {
-		debugName = "StateQueue",
-		injectGlobals = true,
-		environment = {
-			task = scheduler,
-			require = function(path)
-				if path == "../Definition" then return Definition end
-				if path == "./Diagnostics" then return Diagnostics end
-				assert(path == "./BatchFrame")
-				return BatchFrame
-			end,
-		},
-	})()
+	local StateQueue = Modules.load("StateQueue", { task = scheduler }, source)
 	local events = {}
 	for name, event in compiled.events do
 		if event.direction == direction then

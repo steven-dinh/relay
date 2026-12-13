@@ -124,10 +124,11 @@ each check with its status, including passed, failed, blocked or skipped.
 Successful runs remove generated artifacts. Failed runs retain them.
 Interrupted runs may leave owned directories for inspection. Clean up only the
 exact completed run directory.
-Public-type checks preserve pinned, hash-verified definitions, positive/negative
-fixtures and example analysis, with their own isolated sourcemaps. The legacy
-definitions cache is read-only. Verification does not launch Studio or qualify
-benchmark measurements. Native checks require a coordinated quiet window.
+The type check covers every module in `src/`, positive and negative consumer
+fixtures, and the examples. It uses pinned, hash-verified definitions and
+isolated sourcemaps. The legacy definitions cache is read-only. Verification
+does not launch Studio or qualify benchmark measurements. Native checks require
+a coordinated quiet window.
 
 ## License
 

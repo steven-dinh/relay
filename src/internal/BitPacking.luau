@@ -77,27 +77,12 @@ local function bounds(shape)
 	return shape.minimumEncodedBytes, shape.maximumEncodedBytes
 end
 
-local function enumWidth(node)
-	return enumBitWidth(#node.values)
-end
-
-local function nodeFlagKind(node)
-	if node.type == "boolean" then return "boolean", 1 end
-	if node.type == "enum" then return "enum", enumWidth(node) end
-	if node.type == "optional" then
-		local kind, width = nodeFlagKind(node.value)
-		if kind == "boolean" or kind == "enum" then return "optional" .. kind, width + 1 end
-		return "optional", 1
-	end
-	return nil, 0
-end
-
 local function makeLayout(fields)
 	local entries = table.create(#fields)
 	local bits, minimumBody = 0, 0
 	for index, field in fields do
 		local node = field.child or field
-		local kind, width = nodeFlagKind(node)
+		local kind, width = flagKind(node)
 		entries[index] = { node = node, name = field.name, kind = kind,
 			presenceBit = bits, valueBit = bits + (if kind == "optional" or kind == "optionalboolean"
 				or kind == "optionalenum" then 1 else 0), width = width - (if kind == "optionalboolean"
@@ -109,15 +94,7 @@ local function makeLayout(fields)
 	return { entries = entries, bits = bits, bytes = bytes, minimum = bytes + minimumBody }
 end
 
-local function compile(event, mode, compileScalar, context, helpers)
-	if mode == nil then mode = "validate" end
-	if mode ~= "encode" and mode ~= "validate" and mode ~= "decode" then
-		return function(...) return nil end
-	end
-
-	local fields = event.fields
-	local nodes = table.create(#fields)
-	for index, field in fields do nodes[index] = helpers.compileNode(field) end
+local function compile(nodes, writeNode, decodeNode)
 	local layouts = {}
 	local blockSize, writeBlock, readPacked, writePacked
 	local function prepare(node)
@@ -139,13 +116,6 @@ local function compile(event, mode, compileScalar, context, helpers)
 	end
 	for _, node in nodes do prepare(node) end
 	local tupleLayout = makeLayout(nodes)
-	local hasReferences = event.hasReferences == true
-	local headerBytes = if hasReferences then helpers.referenceHeaderBytes else 3
-	local formatVersion = if hasReferences then helpers.referenceFormat else 1
-	local maximumTotalBytes = if event.delivery == "Unreliable" then 900 else 8_192
-	local maximumBufferBytes = math.min(
-		maximumTotalBytes, event.maximumEncodedBytes)
-	local maximumReferences = math.min(event.maximumReferences or 0, helpers.maximumReferences)
 
 	local function packedSize(node, value)
 		if node.type == "struct" then
@@ -156,7 +126,7 @@ local function compile(event, mode, compileScalar, context, helpers)
 			return 1 + blockSize(layouts[variant.node], value)
 		elseif node.type == "array" then
 			local count = #value
-			local flag, width = nodeFlagKind(node.element)
+			local flag, width = flagKind(node.element)
 			if flag == "boolean" or flag == "enum" then return node.countBytes + maskBytes(count * width) end
 			local size = node.countBytes
 			for index = 1, count do
@@ -166,7 +136,7 @@ local function compile(event, mode, compileScalar, context, helpers)
 			end
 			return size
 		elseif node.type == "set" then
-			local count, flag, width = 0, nodeFlagKind(node.element)
+			local count, flag, width = 0, flagKind(node.element)
 			for _ in value do count += 1 end
 			if flag == "boolean" or flag == "enum" then return node.countBytes + maskBytes(count * width) end
 			local size = node.countBytes
@@ -203,8 +173,8 @@ local function compile(event, mode, compileScalar, context, helpers)
 
 	blockSize = function(layout, values)
 		local size = layout.bytes
-		for _, entry in layout.entries do
-			local value = if entry.name ~= nil then rawget(values, entry.name) else values[_]
+		for index, entry in layout.entries do
+			local value = if entry.name ~= nil then rawget(values, entry.name) else values[index]
 			local kind = entry.kind
 			if kind == nil then
 				local childSize = packedSize(entry.node, value)
@@ -262,7 +232,7 @@ local function compile(event, mode, compileScalar, context, helpers)
 				end
 				return offset
 			end
-			local flag, width = nodeFlagKind(node.element)
+			local flag, width = flagKind(node.element)
 			if flag == "boolean" or flag == "enum" then
 				local maskLength = maskBytes(count * width)
 				local baseBit = 0
@@ -304,10 +274,7 @@ local function compile(event, mode, compileScalar, context, helpers)
 			local layout = makeLayout({ node })
 			return writeBlock(layout, { value }, output, offset, referenceState)
 		end
-		if node.containsReferences then
-			return helpers.writeReferenceNode(node, value, output, offset, referenceState)
-		end
-		return helpers.writeNode(node, value, output, offset)
+		return writeNode(node, value, output, offset, referenceState)
 	end
 
 	writeBlock = function(layout, values, output, offset, referenceState)
@@ -419,7 +386,7 @@ local function compile(event, mode, compileScalar, context, helpers)
 		elseif node.type == "array" or node.type == "set" then
 			local count = LengthBounds.read(state, node.minimumLength, node.maximumLength, node.countBytes)
 			if count == nil then return false end
-			local flag, width = nodeFlagKind(node.element)
+			local flag, width = flagKind(node.element)
 			if flag == "boolean" or flag == "enum" then
 				local bytes = maskBytes(count * width)
 				if not hasBytes(state, bytes) then return false end
@@ -496,85 +463,16 @@ local function compile(event, mode, compileScalar, context, helpers)
 			if not valid then return false end
 			return true, values[1]
 		end
-		if node.containsReferences then return helpers.decodeReferenceNode(node, state) end
-		return helpers.decodeNode(node, state)
+		return decodeNode(node, state)
 	end
 
-	local function writeTuple(values, output, offset, referenceState)
-		return writeBlock(tupleLayout, values, output, offset, referenceState)
-	end
-
-	if mode == "encode" or mode == "validate" then
-		return function(...)
-			if select("#", ...) ~= #nodes then return nil end
-			local values = table.pack(...)
-			local referenceState = if hasReferences then { context = context,
-				maximumReferences = maximumReferences, referenceCount = 0 } else nil
-			for index, node in nodes do
-				local valid, normalized
-				if hasReferences then
-					valid, normalized = helpers.normalizeReferenceNode(node, values[index], referenceState)
-				else
-					valid, normalized = helpers.normalizeNode(node, values[index])
-				end
-				if not valid then return nil end
-				values[index] = normalized
-			end
-			if mode == "validate" then return true, table.unpack(values, 1, #nodes) end
-
-			local size = blockSize(tupleLayout, values)
-			if size == nil then return nil end
-			local referenceCount = if hasReferences then referenceState.referenceCount else 0
-			local totalBytes = headerBytes + size
-			if totalBytes > maximumBufferBytes
-				or (hasReferences and totalBytes + referenceCount * helpers.referenceBytes > maximumTotalBytes) then return nil end
-			local output = buffer.create(totalBytes)
-			buffer.writeu8(output, 0, formatVersion)
-			buffer.writeu16(output, 1, event.id)
-			if hasReferences then buffer.writeu8(output, 3, referenceCount) end
-			local writeState = if hasReferences then { referenceCount = 0,
-				references = table.create(referenceCount) } else nil
-			local offset = writeTuple(values, output, headerBytes, writeState)
-			if offset ~= totalBytes or (hasReferences and writeState.referenceCount ~= referenceCount) then return nil end
-			if hasReferences then return true, output, table.unpack(writeState.references, 1, referenceCount) end
-			return true, output
-		end
-	end
-
-	local minimumEncodedBytes = event.minimumEncodedBytes
-	local function decode(...)
-		local argumentCount = select("#", ...)
-		if (hasReferences and (argumentCount < 1 or argumentCount > helpers.maximumReferences + 1))
-			or (not hasReferences and argumentCount ~= 1) then return nil end
-		local value = ...
-		if typeof(value) ~= "buffer" then return nil end
-		local length = buffer.len(value)
-		if length < minimumEncodedBytes or length > maximumBufferBytes or length < headerBytes then return nil end
-		if buffer.readu8(value, 0) ~= formatVersion or buffer.readu16(value, 1) ~= event.id then return nil end
-		local state = { value = value, length = length, offset = headerBytes }
-		local references
-		if hasReferences then
-			local count = buffer.readu8(value, 3)
-			if count > maximumReferences or argumentCount ~= count + 1
-				or length + count * helpers.referenceBytes > maximumTotalBytes then return nil end
-			for index = 1, count do
-				if not helpers.validReference(select(index + 1, ...), "Instance", context) then return nil end
-			end
-			references = table.create(count)
-			for index = 1, count do references[index] = select(index + 1, ...) end
-			state.context = context
-			state.references = references
-			state.referenceCount = count
-			state.nextReference = 1
-		end
-		local valid, decoded = readBlock(tupleLayout, state)
-		if not valid or state.offset ~= length
-			or (hasReferences and state.nextReference ~= state.referenceCount + 1) then return nil end
-		return true, table.unpack(decoded, 1, #nodes)
-	end
-	return function(...)
-		return helpers.finish(pcall(decode, ...))
-	end
+	return {
+		size = function(values) return blockSize(tupleLayout, values) end,
+		write = function(values, output, offset, referenceState)
+			return writeBlock(tupleLayout, values, output, offset, referenceState)
+		end,
+		read = function(state) return readBlock(tupleLayout, state) end,
+	}
 end
 
 return table.freeze({ bounds = bounds, fieldsBounds = fieldsBounds, compile = compile })

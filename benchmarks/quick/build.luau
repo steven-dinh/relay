@@ -11,7 +11,7 @@ local CORE_ADAPTERS = {
 	composite = { "native-reliable", "relay-reliable", "blinkblox" },
 	rpc = { "relay-reliable", "blinkblox" },
 }
-local USAGE = "usage: lune run benchmarks/quick/build.luau [--profile-receive [--libmp <pinned LibMP.luau>]] [--case <schema-case-id> | --category booleans|strings|numbers|vectors|mixed|composite|rpc|all] [--all | --adapters <id,id,...>]"
+local USAGE = "usage: lune run benchmarks/quick/build.luau [--profile-receive [--libmp <pinned LibMP.luau> [--transport-probe descriptor|names|identity|empty]]] [--case <schema-case-id> | --category booleans|strings|numbers|vectors|mixed|composite|rpc|all] [--all | --adapters <id,id,...>]"
 
 local function parseIds(value: string): { string }
 	local ids, seen = {}, {}
@@ -26,9 +26,9 @@ local function parseIds(value: string): { string }
 	return ids
 end
 
-local function parseArgs(arguments: { string }): (boolean, { string }?, boolean, string?, string?, string?)
+local function parseArgs(arguments: { string }): (boolean, { string }?, boolean, string?, string?, string?, string?)
 	local profile, all, ids, category = false, false, nil, nil
-	local libmpPath, caseId = nil, nil
+	local libmpPath, caseId, transportProbe = nil, nil, nil
 	local index = 1
 	while index <= #arguments do
 		local argument = arguments[index]
@@ -39,6 +39,13 @@ local function parseArgs(arguments: { string }): (boolean, { string }?, boolean,
 		elseif argument == "--libmp" then
 			assert(libmpPath == nil and index < #arguments, USAGE)
 			libmpPath = arguments[index + 1]
+			index += 2
+		elseif argument == "--transport-probe" then
+			assert(transportProbe == nil and index < #arguments, USAGE)
+			transportProbe = arguments[index + 1]
+			assert(transportProbe == "descriptor" or transportProbe == "names"
+				or transportProbe == "identity" or transportProbe == "empty",
+				"--transport-probe must be descriptor, names, identity, or empty")
 			index += 2
 		elseif argument == "--all" then
 			assert(not all and ids == nil, "--all cannot be combined with --adapters")
@@ -62,6 +69,7 @@ local function parseArgs(arguments: { string }): (boolean, { string }?, boolean,
 	end
 	assert(not (all and profile), "--profile-receive cannot be combined with --all")
 	assert(libmpPath == nil or profile, "--libmp requires --profile-receive")
+	assert(transportProbe == nil or libmpPath ~= nil, "--transport-probe requires --profile-receive --libmp")
 	if category == nil and caseId == nil and require("./Config").caseId == "tiny-rpc" then
 		category = "rpc"
 	end
@@ -79,8 +87,10 @@ local function parseArgs(arguments: { string }): (boolean, { string }?, boolean,
 		assert(not (all and CORE_ADAPTERS[category] ~= nil),
 			"matched composite and RPC categories select only their supported adapters; use --adapters or omit --all")
 	end
-	if ids == nil and not all then ids = table.clone(CORE_ADAPTERS[category] or DEFAULT_IDS) end
-	return profile, ids, all, category, libmpPath, caseId
+	if ids == nil and not all then
+		ids = if transportProbe ~= nil then { "relay-reliable" } else table.clone(CORE_ADAPTERS[category] or DEFAULT_IDS)
+	end
+	return profile, ids, all, category, libmpPath, caseId, transportProbe
 end
 
 local function prefixPaths(node: any, prefix: string)
@@ -202,8 +212,15 @@ local function buildNormal(ids: { string }, category: string?, caseId: string?)
 	print(`Open in Studio and press F5 with one client. Rojo iteration: rojo serve {PROJECT_PATH}`)
 end
 
-local function buildProfile(ids: { string }, libmpPath: string?)
+local function buildProfile(ids: { string }, libmpPath: string?, transportProbe: string?)
 	local caseId, selection = validateProfileCase()
+	if transportProbe ~= nil then
+		assert(caseId == "state-burst-c2s" and selection.kind == "Workload"
+			and selection.direction == "ClientToServer",
+			"--transport-probe requires the state-burst-c2s workload")
+		assert(#ids == 1 and ids[1] == "relay-reliable",
+			"--transport-probe requires exactly one relay-reliable adapter")
+	end
 	if caseId == "schema-composite-c2s" then
 		assert(#ids == 1 and ids[1] == "relay-reliable",
 			"schema-composite-c2s receive profiling requires exactly one relay-reliable adapter")
@@ -221,9 +238,9 @@ local function buildProfile(ids: { string }, libmpPath: string?)
 		assert(serde.hash("sha256", sdkSource) == libmp.SDK_SHA256, "LibMP SDK does not match the pinned revision")
 	end
 	local profileRoot = uniqueProfileRoot()
-	local records = Instrumentation.copyProfileSources(process.cwd, profileRoot, sdkSource ~= nil)
+	local records, bindings = Instrumentation.copyProfileSources(process.cwd, profileRoot, sdkSource ~= nil, transportProbe)
 	local project = serde.decode("json", fs.readFile("benchmarks/quick/quick.project.json"))
-	Instrumentation.configureProfileProject(project, ids)
+	Instrumentation.configureProfileProject(project, ids, transportProbe)
 	if sdkSource ~= nil then
 		project.tree.ReplicatedStorage.RelayBenchmark.Quick.ProfileCpu["$properties"].Value = true
 		fs.writeFile(profileRoot .. "/source/Quick/LibMPSdk.luau", sdkSource, { overwrite = false })
@@ -248,6 +265,7 @@ local function buildProfile(ids: { string }, libmpPath: string?)
 		libmp = if libmp then {
 			revision = libmp.SDK_REVISION, sha256 = libmp.SDK_SHA256, dataFormat = libmp.FORMAT,
 			mode = "client-presimulation+server-receive", stageMarkers = true,
+			transportProbe = transportProbe,
 			captureFrames = 16, scanFrames = 8,
 			containerFormat = "Compressed",
 			rankingQualified = false, timingQualified = false,
@@ -258,7 +276,7 @@ local function buildProfile(ids: { string }, libmpPath: string?)
 		projectPath = projectPath,
 		placePath = placePath,
 		sources = records,
-		bindings = Instrumentation.exactBindings(),
+		bindings = bindings,
 		artifacts = {
 			project = Instrumentation.artifact(projectPath),
 			place = Instrumentation.artifact(placePath),
@@ -277,7 +295,7 @@ if #process.args == 1 and process.args[1] == "--help" then
 end
 
 assert(fs.isFile("benchmarks/quick/quick.project.json"), "run the quick build from the Relay repository root")
-local profile, ids, all, category, libmpPath, caseId = parseArgs(process.args)
+local profile, ids, all, category, libmpPath, caseId, transportProbe = parseArgs(process.args)
 if all then
 	local selected = table.clone(DEFAULT_IDS)
 	for _, id in Catalog.ids do
@@ -295,4 +313,4 @@ if all then
 end
 
 assert(ids ~= nil, "internal adapter selection error")
-if profile then buildProfile(ids, libmpPath) else buildNormal(ids, category, caseId) end
+if profile then buildProfile(ids, libmpPath, transportProbe) else buildNormal(ids, category, caseId) end

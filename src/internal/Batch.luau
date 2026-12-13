@@ -1,43 +1,21 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
 local Definition = require(if script then script.Parent.Parent.Definition else "../Definition")
+local Queue = require(if script then script.Parent.QueueLifecycle else "./QueueLifecycle")
 local BatchFrame = require(if script then script.Parent.BatchFrame else "./BatchFrame")
 local Diagnostics = require(if script then script.Parent.Diagnostics else "./Diagnostics")
 
 local snapshotEncode = BatchFrame.snapshotEncode
-local MAXIMUM_RECORDS = 32
-local MAXIMUM_REFERENCES = 16
-local REFERENCE_BYTES = 8
-local RELIABLE_LIMIT = 8_192
-local UNRELIABLE_LIMIT = 900
-local REPORT_ZERO = table.freeze({
-	reliableHandoffs = 0,
-	unreliableHandoffs = 0,
-	logicalHandoffs = 0,
-	selected = 0,
-	remaining = 0,
-	expired = 0,
-})
-
-local function report(reliable, unreliable, logical, selected, remaining)
-	return table.freeze({
-		reliableHandoffs = reliable,
-		unreliableHandoffs = unreliable,
-		logicalHandoffs = logical,
-		selected = selected,
-		remaining = remaining,
-		expired = 0,
-	})
-end
+local MAXIMUM_RECORDS = Limits.MAXIMUM_BATCH_RECORDS
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
+local RELIABLE_LIMIT = Limits.RELIABLE_BYTES
+local UNRELIABLE_LIMIT = Limits.UNRELIABLE_BYTES
+local REPORT_ZERO = Queue.ZERO_REPORT
+local report = Queue.report
+local recordReport = Diagnostics.reportQueued
 
 local function queueBusyReport(record)
 	return report(0, 0, 0, 0, record.count)
-end
-
-local function cancelTimer(record)
-	local timer = record.timer
-	if timer == nil then return end
-	record.timer = nil
-	record.timerGeneration += 1
-	pcall(task.cancel, timer)
 end
 
 local function clearOwner(record, owner)
@@ -45,11 +23,8 @@ local function clearOwner(record, owner)
 	if owner.flushOwner == record then owner.flushOwner = nil end
 end
 
-local function clearPayload(record)
-	record.audience = nil
-	record.events = nil
-	record.reliable = nil
-	record.unreliable = nil
+local function resetWindow(record)
+	record.deadline = nil
 	record.count = 0
 	record.reliableBytes = 3
 	record.unreliableBytes = 3
@@ -59,14 +34,22 @@ local function clearPayload(record)
 	record.unreliableReferences = 0
 end
 
+local function clearPayload(record)
+	record.audience = nil
+	record.events = nil
+	record.reliable = nil
+	record.unreliable = nil
+	resetWindow(record)
+end
+
 local function settle(record, owner, ok, problem, finalReport)
 	if record.result ~= nil then return record.result end
-	cancelTimer(record)
+	Queue.cancelTimer(record, task.cancel)
 	if owner ~= nil then clearOwner(record, owner) end
 	record.owner = nil
 	clearPayload(record)
 	record.state = "Terminal"
-	local result = table.freeze({ ok = ok, error = problem, report = finalReport })
+	local result = Queue.result(ok, problem, finalReport)
 	record.result = result
 	record.lastFlush = result
 	return result
@@ -75,7 +58,7 @@ end
 local function retainOpenFailure(record, owner, problem)
 	if owner.flushOwner == record then owner.flushOwner = nil end
 	local finalReport = report(0, 0, 0, 0, record.count)
-	local result = table.freeze({ ok = false, error = problem, report = finalReport })
+	local result = Queue.result(false, problem, finalReport)
 	record.lastFlush = result
 	return result.ok, result.error, result.report
 end
@@ -84,25 +67,10 @@ local function terminalError(owner)
 	return owner.terminalError or Definition.error("Destroyed")
 end
 
-local function recordReport(owner, reason, endpointId, delivery)
-	if owner == nil or not owner.alive then return end
-	local diagnostics = owner.diagnostics
-	if diagnostics ~= nil then
-		Diagnostics.report(diagnostics, reason, endpointId, delivery)
-	end
-end
-
-local function recordSubmitted(owner, endpointId, delivery, bytes)
-	if owner == nil or not owner.alive then return end
-	local diagnostics = owner.diagnostics
-	if diagnostics == nil or diagnostics.traffic == nil then return end
-	Diagnostics.recordSubmitted(diagnostics, endpointId, delivery, bytes)
-end
-
 local function invalidate(record, owner, problem)
 	if record.result ~= nil then return record.result end
 	if record.state == "Sealed" then
-		cancelTimer(record)
+		Queue.cancelTimer(record, task.cancel)
 		clearOwner(record, owner)
 		record.owner = nil
 		record.terminalError = problem
@@ -204,7 +172,7 @@ local function submit(record, eventName, ...)
 		record.reliableReferenceFormat = alreadyHasReferenceFormat or hasReferenceFormat
 		record.reliableReferences += referenceCount
 	end
-	recordSubmitted(owner, endpointId, delivery, bodyBytes + referenceCount * REFERENCE_BYTES)
+	Diagnostics.submitQueued(owner, endpointId, delivery, bodyBytes + referenceCount * REFERENCE_BYTES)
 
 	if record.count == 1 then
 		record.deadline = owner.now() + record.flushAfter
@@ -237,13 +205,13 @@ flush = function(record)
 		local result = settle(record, owner, false, problem, REPORT_ZERO)
 		return result.ok, result.error, result.report
 	end
+	Queue.cancelTimer(record, task.cancel)
 	local alive, problem = owner.check()
 	if not alive then
 		local result = settle(record, owner, false, problem, REPORT_ZERO)
 		return result.ok, result.error, result.report
 	end
 
-	cancelTimer(record)
 	local totalBytes = (if #record.reliable > 0 then record.reliableBytes else 0)
 		+ (if #record.unreliable > 0 then record.unreliableBytes else 0)
 	local audience = record.audience
@@ -269,7 +237,6 @@ flush = function(record)
 	end
 	record.state = "Sealed"
 	local selected = record.count
-	local remaining = 0
 	local reliable = record.reliable
 	local unreliable = record.unreliable
 	local reliableCount = #reliable
@@ -283,15 +250,16 @@ flush = function(record)
 	end
 
 	local reliableHandoffs, unreliableHandoffs, logicalHandoffs = 0, 0, 0
-	local failed
-	local function sendChannel(delivery, bodies, count, limit)
+	-- Only the first client channel has no callbacks between the flush check and handoff.
+	local firstHandoff = owner.handoffFirstFifoChannel
+	local function sendChannel(delivery, bodies, count, limit, bytes, referenceFormat)
 		if count == 0 then return true, nil end
 		local packet, references
-		if count == MAXIMUM_RECORDS and delivery == "Reliable" and audience ~= nil
-			and not record.broadcast and not record.reliableReferenceFormat then
-			packet = BatchFrame.wrapFullPlainFifo(bodies, record.reliableBytes)
+		if referenceFormat then
+			packet, references = BatchFrame.wrap(1, bodies, limit)
+		else
+			packet = BatchFrame.wrapPlainFifo(bodies, bytes, limit)
 		end
-		if packet == nil then packet, references = BatchFrame.wrap(1, bodies, limit) end
 		if packet == nil then
 			table.clear(bodies)
 			recordReport(owner, "TransportFailure")
@@ -301,7 +269,9 @@ flush = function(record)
 		if record.broadcast then
 			handoffOk, handoffError, handoffs = owner.broadcastHandoff(delivery, packet, references)
 		else
-			handoffOk, handoffError, handoffs = owner.handoff(delivery, packet, audience, references)
+			local handoff = firstHandoff or owner.handoff
+			firstHandoff = nil
+			handoffOk, handoffError, handoffs = handoff(delivery, packet, audience, references)
 		end
 		if delivery == "Reliable" then
 			reliableHandoffs += handoffs
@@ -312,50 +282,32 @@ flush = function(record)
 		Diagnostics.recordSentPacket(owner, delivery, packet, references, bodies, count, handoffs, recipientCount)
 		table.clear(bodies)
 		logicalHandoffs += handoffs * count
+		if not owner.alive or (record.reusable and (record.owner ~= owner or owner.batch ~= record
+			or owner.flushOwner ~= record)) then
+			return false, terminalError(owner)
+		end
 		return handoffOk, handoffError
 	end
 
-	local reliableOk, reliableError = sendChannel("Reliable", reliable, reliableCount, RELIABLE_LIMIT)
-	if not owner.alive or (record.reusable and (record.owner ~= owner or owner.batch ~= record
-		or owner.flushOwner ~= record)) then
-		failed = owner.terminalError or Definition.error("Destroyed")
-	elseif not reliableOk then
-		failed = reliableError
+	local ok, issue = sendChannel("Reliable", reliable, reliableCount, RELIABLE_LIMIT,
+		record.reliableBytes, record.reliableReferenceFormat)
+	if ok then
+		ok, issue = sendChannel("Unreliable", unreliable, unreliableCount, UNRELIABLE_LIMIT,
+			record.unreliableBytes, record.unreliableReferenceFormat)
 	else
-		local unreliableOk, unreliableError = sendChannel("Unreliable", unreliable, unreliableCount, UNRELIABLE_LIMIT)
-		if not owner.alive or (record.reusable and (record.owner ~= owner or owner.batch ~= record
-			or owner.flushOwner ~= record)) then
-			failed = owner.terminalError or Definition.error("Destroyed")
-		elseif not unreliableOk then
-			failed = unreliableError
-		end
+		table.clear(unreliable)
 	end
 
-	table.clear(unreliable)
-	local finalReport = report(reliableHandoffs, unreliableHandoffs, logicalHandoffs, selected, remaining)
-	if failed == nil and record.reusable and (record.owner ~= owner or owner.batch ~= record
-		or owner.flushOwner ~= record or not owner.alive) then
-		failed = record.terminalError or terminalError(owner)
-	end
+	local finalReport = report(reliableHandoffs, unreliableHandoffs, logicalHandoffs, selected, 0)
 	if owner.flushOwner == record then owner.flushOwner = nil end
-	audience = nil
-	if failed == nil and record.reusable then
+	if ok and record.reusable then
 		record.state = "Open"
-		record.deadline = nil
-		record.count = 0
-		record.reliableBytes = 3
-		record.unreliableBytes = 3
-		record.reliableReferenceFormat = false
-		record.unreliableReferenceFormat = false
-		record.reliableReferences = 0
-		record.unreliableReferences = 0
-		record.reliable = reliable
-		record.unreliable = unreliable
-		local result = table.freeze({ ok = true, error = nil, report = finalReport })
+		resetWindow(record)
+		local result = Queue.result(true, nil, finalReport)
 		record.lastFlush = result
 		return true, nil, finalReport
 	end
-	local result = settle(record, owner, failed == nil, failed, finalReport)
+	local result = settle(record, owner, ok, issue, finalReport)
 	return result.ok, result.error, result.report
 end
 
@@ -370,22 +322,15 @@ local function create(owner, audience, flushAfter, reusable, broadcast)
 		broadcast = broadcast == true,
 		flushAfter = flushAfter,
 		state = "Open",
-		count = 0,
-		reliableBytes = 3,
-		unreliableBytes = 3,
-		reliableReferenceFormat = false,
-		unreliableReferenceFormat = false,
-		reliableReferences = 0,
-		unreliableReferences = 0,
 		reliable = {},
 		unreliable = {},
 		events = owner.events,
 		timer = nil,
 		timerGeneration = 0,
-		deadline = nil,
 		result = nil,
 		terminalError = nil,
 	}
+	resetWindow(record)
 	local eventHandles = {}
 	for name, event in owner.events do
 		local eventName = name

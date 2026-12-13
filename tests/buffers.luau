@@ -287,6 +287,7 @@ local guardedComposite = luau.load(fs.readFile("src/internal/CompositeCodec.luau
 		buffer = guardedBuffer,
 		require = function(path)
 			if path == "./NativeCodec" then return support.NativeCodec end
+			if path == "./ProtocolLimits" then return require("../src/internal/ProtocolLimits") end
 			if path == "./InstanceRefs" then return support.InstanceRefs end
 			if path == "./Quantized" then return require("../src/internal/Quantized") end
 			if path == "./CompactValues" then return support.CompactValues end
@@ -297,17 +298,7 @@ local guardedComposite = luau.load(fs.readFile("src/internal/CompositeCodec.luau
 		end,
 	},
 })()
-local guardedFrame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	injectGlobals = true,
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		Color3 = roblox.Color3,
-		buffer = guardedBuffer,
-		require = function(path) assert(path == "./CompositeCodec"); return guardedComposite end,
-	},
-})()
+local guardedFrame = support.loadFrame({ buffer = guardedBuffer }, guardedComposite)
 local countedEncode = guardedFrame.compile(inputEvent, "encode")
 allocationCounts.create, allocationCounts.copy = 0, 0
 local countedOk, countedPacket = countedEncode(payload)

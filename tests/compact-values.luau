@@ -15,6 +15,7 @@ local CompactValues = luau.load(fs.readFile("src/internal/CompactValues.luau"), 
 		Vector3 = roblox.Vector3,
 		CFrame = CFrame,
 		require = function(path)
+			if path == "./Descriptor" then return require("../src/internal/Descriptor") end
 			assert(path == "./Quantized", `unexpected compact-value dependency: {path}`)
 			return Quantized
 		end,

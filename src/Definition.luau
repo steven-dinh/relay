@@ -1,3 +1,6 @@
+local Limits = require(if script then script.Parent.internal.ProtocolLimits else "./internal/ProtocolLimits")
+local Descriptor = require(if script then script.Parent.internal.Descriptor else "./internal/Descriptor")
+local SchemaKeys = require(if script then script.Parent.internal.SchemaKeys else "./internal/SchemaKeys")
 local InstanceRefs = require(if script then script.Parent.internal.InstanceRefs else "./internal/InstanceRefs")
 local NativeSchema = require(if script then script.Parent.internal.NativeSchema else "./internal/NativeSchema")
 local Quantized = require(if script then script.Parent.internal.Quantized else "./internal/Quantized")
@@ -12,7 +15,6 @@ local MAXIMUM_ENDPOINTS = 64
 local MAXIMUM_EVENT_ID = 65_535
 local MAXIMUM_FIELDS = 8
 local MINIMUM_TIMESTAMP_MAXIMUM = 1_099_511_627_776
-local MAXIMUM_DESCRIPTOR_BYTES = 4_096
 local MAXIMUM_DEFINITION_ERROR_BYTES = 256
 local MAXIMUM_STRING_BYTES = 1_024
 local MAXIMUM_SCHEMA_DEPTH = 4
@@ -23,24 +25,23 @@ local MAXIMUM_STRUCT_FIELDS = 8
 local MAXIMUM_ENUM_VALUES = 32
 local MAXIMUM_ENUM_VALUE_BYTES = 32
 local MAXIMUM_TAGGED_UNION_VARIANTS = 32
-local MAXIMUM_CODEC_BYTES = 8_192
+local MAXIMUM_CODEC_BYTES = Limits.RELIABLE_BYTES
 local MAXIMUM_BUFFER_BYTES = MAXIMUM_CODEC_BYTES - 3 - 2
-local MAXIMUM_RPC_ENVELOPE_BYTES = 44
+local MAXIMUM_RPC_ENVELOPE_BYTES = Limits.RPC_ENVELOPE_BYTES
 local MAXIMUM_RPC_BODY_BYTES = MAXIMUM_CODEC_BYTES - MAXIMUM_RPC_ENVELOPE_BYTES
-local UNRELIABLE_CODEC_BYTES = 900
+local UNRELIABLE_CODEC_BYTES = Limits.UNRELIABLE_BYTES
 local CODEC_HEADER_BYTES = 3
-local ORDERED_FRAME_OVERHEAD_BYTES = 8
+local ORDERED_FRAME_OVERHEAD_BYTES = Limits.ORDERED_OVERHEAD_BYTES
 local ORDERED_CODEC_BYTES = UNRELIABLE_CODEC_BYTES - ORDERED_FRAME_OVERHEAD_BYTES
 local QUEUED_RECORD_OVERHEAD_BYTES = 5
 local MAXIMUM_QUEUED_RELIABLE_BODY_BYTES = MAXIMUM_CODEC_BYTES - QUEUED_RECORD_OVERHEAD_BYTES
 local MAXIMUM_QUEUED_UNRELIABLE_BODY_BYTES = UNRELIABLE_CODEC_BYTES - QUEUED_RECORD_OVERHEAD_BYTES
-local MAXIMUM_BATCH_LOGICAL_RECORDS = 32
 
 local INSPECT_LIMITS = table.freeze({
     events = MAXIMUM_ENDPOINTS,
     endpoints = MAXIMUM_ENDPOINTS,
     tupleFields = MAXIMUM_FIELDS,
-    descriptorBytes = MAXIMUM_DESCRIPTOR_BYTES,
+    descriptorBytes = Descriptor.MAXIMUM_BYTES,
     compositeDepth = MAXIMUM_SCHEMA_DEPTH,
     expandedNodesPerEvent = MAXIMUM_SCHEMA_ELEMENTS,
     authoredNodesPerEvent = MAXIMUM_AUTHORED_NODES,
@@ -59,135 +60,12 @@ local INSPECT_LIMITS = table.freeze({
     rpcEnvelopeBytes = MAXIMUM_RPC_ENVELOPE_BYTES,
     rpcBodyBytes = MAXIMUM_RPC_BODY_BYTES,
     rpcBufferBytes = MAXIMUM_CODEC_BYTES,
-    queuedLogicalRecords = MAXIMUM_BATCH_LOGICAL_RECORDS,
+    queuedLogicalRecords = Limits.MAXIMUM_BATCH_RECORDS,
 })
 
-local DEFINITION_KEYS = table.freeze({
-    name = true,
-    version = true,
-    events = true,
-    requests = true,
-    readiness = true,
-    bitPacking = true,
-    outboundBytes = true,
-})
-
-local EVENT_KEYS = table.freeze({
-    id = true,
-    direction = true,
-    fields = true,
-    delivery = true,
-    queue = true,
-    timestampWindow = true,
-})
-
-local REQUEST_KEYS = table.freeze({
-    id = true,
-    request = true,
-    response = true,
-    direction = true,
-    concurrency = true,
-    refusals = true,
-})
-
-local BOOLEAN_FIELD_KEYS = table.freeze({
-    type = true,
-})
-
-local STRING_FIELD_KEYS = table.freeze({
-    type = true,
-    maximumBytes = true,
-    minimumBytes = true,
-})
-
-local BUFFER_FIELD_KEYS = STRING_FIELD_KEYS
-
-local BOUNDED_FIELD_KEYS = table.freeze({
-    type = true,
-    minimum = true,
-    maximum = true,
-})
-
-local INSTANCE_FIELD_KEYS = table.freeze({ type = true, className = true })
-local QUANTIZED_FIELD_KEYS = table.freeze({ type = true, minimum = true, maximum = true, step = true })
-local COMPACT_CFRAME_KEYS = table.freeze({ type = true, minimum = true, maximum = true, positionStep = true })
-local OUTBOUND_BYTE_KEYS = table.freeze({ capacity = true, refillPerSecond = true })
-local STRUCT_FIELD_KEYS = table.freeze({ type = true, fields = true })
-local ARRAY_FIELD_KEYS = table.freeze({ type = true, element = true, maximumLength = true, minimumLength = true })
-local ENUM_FIELD_KEYS = table.freeze({ type = true, values = true })
-local OPTIONAL_FIELD_KEYS = table.freeze({ type = true, value = true })
-local SET_FIELD_KEYS = table.freeze({ type = true, element = true, maximumSize = true, minimumSize = true })
-local MAP_FIELD_KEYS = table.freeze({ type = true, key = true, value = true, maximumSize = true, minimumSize = true })
-local TAGGED_UNION_FIELD_KEYS = table.freeze({ type = true, tag = true, variants = true })
-
-local INTEGER_WIDTHS = table.freeze({
-    u8 = 1,
-    i8 = 1,
-    u16 = 2,
-    i16 = 2,
-    u24 = 3,
-    i24 = 3,
-    u32 = 4,
-    i32 = 4,
-})
-
-local SET_ELEMENT_TYPES = table.freeze({
-    boolean = true,
-    string = true,
-    u8 = true,
-    u16 = true,
-    u24 = true,
-    u32 = true,
-    i8 = true,
-    i16 = true,
-    i24 = true,
-    i32 = true,
-    enum = true,
-    robloxEnum = true,
-})
-
-local INTEGER_MINIMUMS = table.freeze({
-    u8 = 0,
-    u16 = 0,
-    u32 = 0,
-    i8 = -128,
-    i16 = -32_768,
-    u24 = 0,
-    i24 = -8_388_608,
-    i32 = -2_147_483_648,
-})
-
-local INTEGER_MAXIMUMS = table.freeze({
-    u8 = 255,
-    u16 = 65_535,
-    u32 = 4_294_967_295,
-    i8 = 127,
-    i16 = 32_767,
-    u24 = 16_777_215,
-    i24 = 8_388_607,
-    i32 = 2_147_483_647,
-})
-
-local TYPE_CODES = table.freeze({
-    boolean = "b",
-    string = "str",
-    u8 = "u8",
-    u16 = "u16",
-    u24 = "u24",
-    u32 = "u32",
-    i8 = "i8",
-    i16 = "i16",
-    i24 = "i24",
-    i32 = "i32",
-    f32 = "f32",
-    f16 = "f16",
-    f24 = "f24",
-    f64 = "f64",
-    Vector3F32 = "v3f32",
-    Vector2F32 = "v2f32",
-    CFrame = "cf1",
-    Color3 = "c3f32",
-})
+local INTEGERS = NumericFormats.integers
+local COMPONENT_WIDTHS = table.freeze({ f32 = 4, Vector2F32 = 8, Vector3F32 = 12, CFrame = 96 })
+local OTHER_SET_TYPES = table.freeze({ boolean = true, string = true, enum = true, robloxEnum = true })
 
 local INVALID_DEFINITION = table.freeze({
     code = "InvalidDefinition",
@@ -237,7 +115,6 @@ end
 table.freeze(errors)
 
 local FLOAT32_BUFFER = buffer.create(4)
-local HEX_DIGITS = "0123456789abcdef"
 
 -- Values deliberately never refer back to their keys, so registry membership
 -- does not extend the lifetime of an otherwise unreachable public token.
@@ -275,18 +152,20 @@ local function reject(state, path, reason)
     return nil
 end
 
-local function scanAllowedKeys(value, allowed, maximumCount, state, path)
+local function scanAllowedKeys(value, rule, state, path, named)
     if type(value) ~= "table" or getmetatable(value) ~= nil then
         return reject(state, path, "must be a plain table without a metatable")
     end
 
+    local allowed = rule.allowed
+    local maximumCount = rule.maximumCount + (if named then 1 else 0)
     local count = 0
     local key = next(value)
 
     while key ~= nil do
         count += 1
 
-        if allowed[key] ~= true then
+        if allowed[key] ~= true and not (named and key == "name") then
             return reject(state, if isName(key) then path .. "." .. key else path, "unknown key")
         elseif count > maximumCount then
             return reject(state, path, "too many keys")
@@ -329,28 +208,6 @@ local function normalizeFloat32Bound(value)
     return normalized
 end
 
-local function formatInteger(value)
-    return string.format("%.0f", normalizeInteger(value))
-end
-
-local function float32Token(value)
-    if value == 0 then
-        value = 0
-    end
-
-    buffer.writef32(FLOAT32_BUFFER, 0, value)
-    local bits = buffer.readu32(FLOAT32_BUFFER, 0)
-    local characters = table.create(8)
-
-    for index = 8, 1, -1 do
-        local digit = bits % 16
-        characters[index] = string.sub(HEX_DIGITS, digit + 1, digit + 1)
-        bits = math.floor(bits / 16)
-    end
-
-    return table.concat(characters)
-end
-
 local function scanDenseArray(value, maximumCount, state, path)
     if type(value) ~= "table" or getmetatable(value) ~= nil then
         return reject(state, path, "must be a dense array without a metatable")
@@ -381,55 +238,20 @@ local function scanDenseArray(value, maximumCount, state, path)
     return count
 end
 
-local function scanShapeKeys(value, allowed, named, maximumCount, state, path)
-    if type(value) ~= "table" or getmetatable(value) ~= nil then
-        return reject(state, path, "must be a plain table without a metatable")
+local function lengthBounds(value, minimumKey, maximumKey, limit, state, path)
+    local maximum = rawget(value, maximumKey)
+    if not isIntegerInRange(maximum, 0, limit) then
+        return reject(state, path .. "." .. maximumKey, "must be an integer from 0 to " .. tostring(limit))
     end
-
-    local count = 0
-    local key = next(value)
-
-    while key ~= nil do
-        count += 1
-
-        if (key == "name" and not named)
-            or (key ~= "name" and allowed[key] ~= true)
-        then
-            return reject(state, if isName(key) then path .. "." .. key else path, "unknown key")
-        elseif count > maximumCount then
-            return reject(state, path, "too many keys")
-        end
-
-        key = next(value, key)
+    local minimum = rawget(value, minimumKey)
+    local specified = minimum ~= nil
+    if not specified then minimum = 0 end
+    if not isIntegerInRange(minimum, 0, maximum) then
+        return reject(state, path .. "." .. minimumKey, "must be an integer from 0 to " .. maximumKey)
     end
-
-    return count
-end
-
-local function encodedWidth(fieldType)
-    if fieldType == "boolean" or fieldType == "enum" then
-        return 1
-    elseif INTEGER_WIDTHS[fieldType] ~= nil then
-        return INTEGER_WIDTHS[fieldType]
-    elseif fieldType == "f32" then
-        return 4
-    elseif fieldType == "f16" then
-        return 2
-    elseif fieldType == "f24" then
-        return 3
-    elseif fieldType == "f64" then
-        return 8
-    elseif fieldType == "Vector2F32" then
-        return 8
-    elseif fieldType == "Vector3F32" then
-        return 12
-    elseif fieldType == "Color3" then
-        return 12
-    elseif fieldType == "CFrame" then
-        return 96
-    end
-
-    return nil
+    minimum, maximum = normalizeInteger(minimum), normalizeInteger(maximum)
+    if specified then state.hasBoundedFormats = true end
+    return minimum, maximum, specified, LengthBounds.width(minimum, maximum, specified)
 end
 
 local function compileShape(value, named, state, path)
@@ -536,40 +358,30 @@ local function compileShape(value, named, state, path)
         return finish(table.freeze(shape), containsCodec == true)
     end
 
-    if fieldType == "quantized" then
-        if scanShapeKeys(value, QUANTIZED_FIELD_KEYS, named, if named then 5 else 4, state, path) == nil then
-            return finish(nil)
-        end
-        local shape, suffix, reason = Quantized.schema(value)
-        if shape == nil then return finish(reject(state, path .. suffix, reason)) end
-        state.hasQuantized = true
-        if shape.width > 2 then
-            state.hasBoundedFormats = true
-            state.hasWideQuantized = true
-        end
-        return freezeShape(shape, true)
-    end
+    local nativeRule = SchemaKeys.native[fieldType]
+    local rule = nativeRule or SchemaKeys.shapes[fieldType]
+    if rule == nil then return finish(reject(state, path .. ".type", "unsupported shape type")) end
+    if scanAllowedKeys(value, rule, state, path, named) == nil then return finish(nil) end
 
-    if fieldType == "quantizedVector3" or fieldType == "quantizedVector2" or fieldType == "compactCFrame" then
-        local keys = if fieldType == "compactCFrame" then COMPACT_CFRAME_KEYS else QUANTIZED_FIELD_KEYS
-        if scanShapeKeys(value, keys, named, if named then 5 else 4, state, path) == nil then
-            return finish(nil)
-        end
-        local shape, suffix, reason = CompactValues.schema(value)
+    if fieldType == "quantized" or fieldType == "quantizedVector3" or fieldType == "quantizedVector2"
+        or fieldType == "compactCFrame" then
+        local schema = if fieldType == "quantized" then Quantized.schema else CompactValues.schema
+        local shape, suffix, reason = schema(value)
         if shape == nil then return finish(reject(state, path .. suffix, reason)) end
         state.hasQuantized = true
-        if shape.scalarWidth > 2 then
+        if (shape.scalarWidth or shape.width) > 2 then
             state.hasBoundedFormats = true
             state.hasWideQuantized = true
         end
-        if fieldType == "compactCFrame" then state.hasCompactCFrame = true else state.hasQuantizedVector = true end
+        if fieldType == "compactCFrame" then
+            state.hasCompactCFrame = true
+        elseif fieldType ~= "quantized" then
+            state.hasQuantizedVector = true
+        end
         return freezeShape(shape, true)
     end
 
     if fieldType == "Instance" then
-        if scanShapeKeys(value, INSTANCE_FIELD_KEYS, named, if named then 3 else 2, state, path) == nil then
-            return finish(nil)
-        end
         local className = rawget(value, "className")
         if type(className) ~= "string" or not InstanceRefs.CLASSES[className] then
             return finish(reject(state, path .. ".className", "must be a supported Instance class"))
@@ -578,36 +390,26 @@ local function compileShape(value, named, state, path)
             maximumElements = 1, minimumEncodedBytes = 1, maximumEncodedBytes = 1 }, true)
     end
 
-    if fieldType == "buffer" then
-        if scanShapeKeys(value, BUFFER_FIELD_KEYS, named, if named then 4 else 3, state, path) == nil then
-            return finish(nil)
-        end
-        local maximumBytes = rawget(value, "maximumBytes")
-        if not isIntegerInRange(maximumBytes, 0, MAXIMUM_BUFFER_BYTES) then
-            return finish(reject(state, path .. ".maximumBytes", "must be an integer from 0 to 8187"))
-        end
-        maximumBytes = normalizeInteger(maximumBytes)
-        local minimumBytes = rawget(value, "minimumBytes")
-        local minimumSpecified = minimumBytes ~= nil
-        if minimumBytes == nil then minimumBytes = 0 end
-        if not isIntegerInRange(minimumBytes, 0, maximumBytes) then
-            return finish(reject(state, path .. ".minimumBytes", "must be an integer from 0 to maximumBytes"))
-        end
-        state.hasBuffers = true
-        if minimumSpecified then state.hasBoundedFormats = true end
-        minimumBytes = normalizeInteger(minimumBytes)
-        local countBytes = LengthBounds.width(minimumBytes, maximumBytes, minimumSpecified)
-        return freezeShape({ type = fieldType, maximumBytes = maximumBytes, minimumBytes = minimumBytes,
-            minimumSpecified = minimumSpecified, countBytes = countBytes, maximumDepth = 0,
-            maximumElements = 1, minimumEncodedBytes = countBytes + minimumBytes,
-            maximumEncodedBytes = countBytes + maximumBytes }, true)
+    if fieldType == "buffer" or fieldType == "string" then
+        local isBuffer = fieldType == "buffer"
+        local limit = if isBuffer then MAXIMUM_BUFFER_BYTES else MAXIMUM_STRING_BYTES
+        local minimum, maximum, specified, countBytes = lengthBounds(value, "minimumBytes", "maximumBytes", limit, state, path)
+        if minimum == nil then return finish(nil) end
+        if isBuffer then state.hasBuffers = true end
+        return freezeShape({
+            type = fieldType,
+            maximumBytes = maximum,
+            minimumBytes = minimum,
+            minimumSpecified = specified,
+            countBytes = countBytes,
+            maximumDepth = 0,
+            maximumElements = 1,
+            minimumEncodedBytes = countBytes + minimum,
+            maximumEncodedBytes = countBytes + maximum,
+        }, isBuffer or specified)
     end
 
-    local nativeKeys, nativeKeyCount = NativeSchema.keys(fieldType)
-    if nativeKeys ~= nil then
-        if scanShapeKeys(value, nativeKeys, named, nativeKeyCount + (if named then 1 else 0), state, path) == nil then
-            return finish(nil)
-        end
+    if nativeRule ~= nil then
         local shape, suffix, reason = NativeSchema.compile(value)
         if shape == nil then return finish(reject(state, path .. suffix, reason)) end
         if state.compositeDepth + shape.maximumDepth > MAXIMUM_SCHEMA_DEPTH then
@@ -615,52 +417,6 @@ local function compileShape(value, named, state, path)
         end
         return freezeShape(shape, true)
     end
-
-    local keyCount
-    local allowed
-
-    if fieldType == "boolean" then
-        allowed = BOOLEAN_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 2 else 1, state, path)
-    elseif fieldType == "Color3" then
-        allowed = BOOLEAN_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 2 else 1, state, path)
-    elseif fieldType == "string" then
-        allowed = STRING_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 4 else 3, state, path)
-    elseif INTEGER_MAXIMUMS[fieldType] ~= nil then
-        allowed = BOUNDED_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 4 else 3, state, path)
-    elseif fieldType == "f32" or fieldType == "f16" or fieldType == "f24" or fieldType == "f64"
-        or fieldType == "Vector3F32" or fieldType == "Vector2F32" or fieldType == "CFrame" then
-        allowed = BOUNDED_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 4 else 3, state, path)
-    elseif fieldType == "struct" then
-        allowed = STRUCT_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 3 else 2, state, path)
-    elseif fieldType == "array" then
-        allowed = ARRAY_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 5 else 4, state, path)
-    elseif fieldType == "enum" then
-        allowed = ENUM_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 3 else 2, state, path)
-    elseif fieldType == "optional" then
-        allowed = OPTIONAL_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 3 else 2, state, path)
-    elseif fieldType == "set" then
-        allowed = SET_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 5 else 4, state, path)
-    elseif fieldType == "map" then
-        allowed = MAP_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 6 else 5, state, path)
-    elseif fieldType == "taggedUnion" then
-        allowed = TAGGED_UNION_FIELD_KEYS
-        keyCount = scanShapeKeys(value, allowed, named, if named then 4 else 3, state, path)
-    else
-        return finish(reject(state, path .. ".type", "unsupported shape type"))
-    end
-
-    if keyCount == nil then return finish(nil) end
 
     if fieldType == "boolean" then
         return freezeShape({
@@ -684,56 +440,20 @@ local function compileShape(value, named, state, path)
         })
     end
 
-    if fieldType == "string" then
-        local maximumBytes = rawget(value, "maximumBytes")
-        if not isIntegerInRange(maximumBytes, 0, MAXIMUM_STRING_BYTES) then
-            return finish(reject(state, path .. ".maximumBytes", "must be an integer from 0 to 1024"))
-        end
-        maximumBytes = normalizeInteger(maximumBytes)
-        local minimumBytes = rawget(value, "minimumBytes")
-        local minimumSpecified = minimumBytes ~= nil
-        if minimumBytes == nil then minimumBytes = 0 end
-        if not isIntegerInRange(minimumBytes, 0, maximumBytes) then
-            return finish(reject(state, path .. ".minimumBytes", "must be an integer from 0 to maximumBytes"))
-        end
-        minimumBytes = normalizeInteger(minimumBytes)
-        local countBytes = LengthBounds.width(minimumBytes, maximumBytes, minimumSpecified)
-        if minimumSpecified then state.hasBoundedFormats = true end
-        return freezeShape({
-            type = fieldType,
-            maximumBytes = maximumBytes,
-            minimumBytes = minimumBytes,
-            minimumSpecified = minimumSpecified,
-            countBytes = countBytes,
-            maximumDepth = maximumDepth,
-            maximumElements = 1,
-            minimumEncodedBytes = countBytes + minimumBytes,
-            maximumEncodedBytes = countBytes + maximumBytes,
-        }, minimumSpecified)
-    end
-
-    if INTEGER_MAXIMUMS[fieldType] ~= nil
-        or fieldType == "f32"
-        or fieldType == "f16"
-        or fieldType == "f24"
-        or fieldType == "f64"
-        or fieldType == "Vector3F32"
-        or fieldType == "Vector2F32"
-        or fieldType == "CFrame"
-    then
+    local integer = INTEGERS[fieldType]
+    if integer ~= nil or COMPONENT_WIDTHS[fieldType] ~= nil or NumericFormats.formats[fieldType] ~= nil then
         local minimum = rawget(value, "minimum")
         local maximum = rawget(value, "maximum")
-        local baseMinimum = INTEGER_MINIMUMS[fieldType]
-        local baseMaximum = INTEGER_MAXIMUMS[fieldType]
 
-        if fieldType == "f16" or fieldType == "f24" or fieldType == "f64" then
+        if NumericFormats.formats[fieldType] ~= nil then
             local shape, suffix, reason = NumericFormats.schema(fieldType, minimum, maximum)
             if shape == nil then return finish(reject(state, path .. "." .. suffix, reason)) end
             state.hasBoundedFormats = true
             return freezeShape(shape, true)
         end
 
-        if baseMaximum ~= nil then
+        if integer ~= nil then
+            local baseMinimum, baseMaximum = integer.minimum, integer.maximum
             if minimum == nil then
                 minimum = baseMinimum
             elseif not isIntegerInRange(minimum, baseMinimum, baseMaximum) then
@@ -763,7 +483,7 @@ local function compileShape(value, named, state, path)
             return finish(reject(state, path .. ".maximum", "must be greater than or equal to minimum"))
         end
 
-        local width = encodedWidth(fieldType)
+        local width = if integer then integer.width else COMPONENT_WIDTHS[fieldType]
         local usesBoundedFormat = fieldType == "u24" or fieldType == "i24"
         if usesBoundedFormat then state.hasBoundedFormats = true end
         return freezeShape({
@@ -929,22 +649,13 @@ local function compileShape(value, named, state, path)
     end
 
     if fieldType == "map" then
-        local capacity = rawget(value, "maximumSize")
-        if not isIntegerInRange(capacity, 0, MAXIMUM_COMPOSITE_LENGTH) then
-            return finish(reject(state, path .. ".maximumSize", "must be an integer from 0 to 64"))
-        end
-        capacity = normalizeInteger(capacity)
-        local minimumSize = rawget(value, "minimumSize")
-        local minimumSpecified = minimumSize ~= nil
-        if minimumSize == nil then minimumSize = 0 end
-        if not isIntegerInRange(minimumSize, 0, capacity) then
-            return finish(reject(state, path .. ".minimumSize", "must be an integer from 0 to maximumSize"))
-        end
-        minimumSize = normalizeInteger(minimumSize)
+        local minimumSize, capacity, minimumSpecified, countBytes = lengthBounds(value,
+            "minimumSize", "maximumSize", MAXIMUM_COMPOSITE_LENGTH, state, path)
+        if minimumSize == nil then return finish(nil) end
 
         local key = compileShape(rawget(value, "key"), false, state, path .. ".key")
         if key == nil then return finish(nil) end
-        if key.type ~= "string" and key.type ~= "robloxEnum" and INTEGER_WIDTHS[key.type] == nil then
+        if key.type ~= "string" and key.type ~= "robloxEnum" and INTEGERS[key.type] == nil then
             return finish(reject(state, path .. ".key.type", "map keys must be string or integer"))
         end
 
@@ -954,8 +665,6 @@ local function compileShape(value, named, state, path)
             return finish(reject(state, path .. ".value.type", "map values cannot be optional"))
         end
 
-        local countBytes = LengthBounds.width(minimumSize, capacity, minimumSpecified)
-        if minimumSpecified then state.hasBoundedFormats = true end
         return freezeShape({
             type = fieldType,
             key = key,
@@ -972,32 +681,20 @@ local function compileShape(value, named, state, path)
     end
 
     if fieldType == "array" or fieldType == "set" then
-        local capacityKey = if fieldType == "array" then "maximumLength" else "maximumSize"
-        local capacity = rawget(value, capacityKey)
-        if not isIntegerInRange(capacity, 0, MAXIMUM_COMPOSITE_LENGTH) then
-            return finish(reject(state, path .. "." .. capacityKey, "must be an integer from 0 to 64"))
-        end
-
-        capacity = normalizeInteger(capacity)
         local minimumKey = if fieldType == "array" then "minimumLength" else "minimumSize"
-        local minimumCount = rawget(value, minimumKey)
-        local minimumSpecified = minimumCount ~= nil
-        if minimumCount == nil then minimumCount = 0 end
-        if not isIntegerInRange(minimumCount, 0, capacity) then
-            return finish(reject(state, path .. "." .. minimumKey,
-                "must be an integer from 0 to " .. capacityKey))
-        end
-        minimumCount = normalizeInteger(minimumCount)
+        local maximumKey = if fieldType == "array" then "maximumLength" else "maximumSize"
+        local minimumCount, capacity, minimumSpecified, countBytes = lengthBounds(value,
+            minimumKey, maximumKey, MAXIMUM_COMPOSITE_LENGTH, state, path)
+        if minimumCount == nil then return finish(nil) end
         local element = compileShape(rawget(value, "element"), false, state, path .. ".element")
         if element == nil then return finish(nil) end
         if fieldType == "array" and element.type == "optional" then
             return finish(reject(state, path .. ".element.type", "array elements cannot be optional"))
-        elseif fieldType == "set" and not SET_ELEMENT_TYPES[element.type] then
+        elseif fieldType == "set" and not (INTEGERS[element.type] or OTHER_SET_TYPES[element.type]) then
             return finish(reject(state, path .. ".element.type", "set elements must be boolean, string, integer, or enum"))
         end
 
         local maximumElements = 1 + capacity * element.maximumElements
-        local countBytes = LengthBounds.width(minimumCount, capacity, minimumSpecified)
         local minimumEncodedBytes = countBytes + minimumCount * element.minimumEncodedBytes
         local maximumEncodedBytes = countBytes + capacity * element.maximumEncodedBytes
 
@@ -1013,16 +710,7 @@ local function compileShape(value, named, state, path)
             countBytes = countBytes,
         }
 
-        if fieldType == "array" then
-            shape.maximumLength = capacity
-            shape.minimumLength = minimumCount
-        else
-            shape.maximumSize = capacity
-            shape.minimumSize = minimumCount
-        end
-
-        if minimumSpecified then state.hasBoundedFormats = true end
-
+        shape[maximumKey], shape[minimumKey] = capacity, minimumCount
         return freezeShape(shape, true)
     end
 
@@ -1090,248 +778,6 @@ local function compileFields(value, state, path, endpointKind)
     return table.freeze(fields), containsCodec, maximumElements, minimumEncodedBytes, maximumEncodedBytes
 end
 
-local function encodeField(field)
-    local minimumToken
-    local maximumToken
-
-    if field.type == "boolean" then
-        minimumToken = "-"
-        maximumToken = "-"
-    elseif field.type == "string" then
-        minimumToken = "-"
-        maximumToken = formatInteger(field.maximumBytes)
-    elseif field.type == "f32" or field.type == "Vector3F32" or field.type == "Vector2F32" or field.type == "CFrame" or field.type == "Color3" then
-        minimumToken = float32Token(field.minimum)
-        maximumToken = float32Token(field.maximum)
-    else
-        minimumToken = formatInteger(field.minimum)
-        maximumToken = formatInteger(field.maximum)
-    end
-
-    return "|F"
-        .. formatInteger(#field.name)
-        .. ":"
-        .. field.name
-        .. ","
-        .. TYPE_CODES[field.type]
-        .. ","
-        .. minimumToken
-        .. ","
-        .. maximumToken
-end
-
-local encodeShapeField
-
-local function encodeShape(shape)
-    if shape.type == "quantized" or shape.type == "quantizedVector3"
-        or shape.type == "quantizedVector2" or shape.type == "compactCFrame" then
-        return shape.descriptorToken
-    elseif shape.type == "buffer" then
-        return "B" .. formatInteger(shape.maximumBytes)
-            .. (if shape.minimumSpecified then "," .. formatInteger(shape.minimumBytes) else "") .. ";"
-    elseif shape.type == "Instance" then
-        return "I" .. formatInteger(#shape.className) .. ":" .. shape.className
-    elseif shape.native then
-        return shape.descriptorToken
-    elseif shape.type == "taggedUnion" then
-        local pieces = { "U", formatInteger(#shape.tag), ":", shape.tag,
-            formatInteger(#shape.variants), "[" }
-        for _, variant in shape.variants do
-            table.insert(pieces, formatInteger(#variant.label))
-            table.insert(pieces, ":")
-            table.insert(pieces, variant.label)
-            table.insert(pieces, "=")
-            table.insert(pieces, encodeShape(variant.shape))
-        end
-        table.insert(pieces, "]")
-        return table.concat(pieces)
-    elseif shape.type == "struct" then
-        local pieces = { "T", formatInteger(#shape.fields), "[" }
-        for _, field in shape.fields do
-            table.insert(pieces, encodeShapeField(field))
-        end
-        table.insert(pieces, "]")
-        return table.concat(pieces)
-    elseif shape.type == "array" then
-        return "A" .. formatInteger(shape.maximumLength)
-            .. (if shape.minimumSpecified then "," .. formatInteger(shape.minimumLength) else "")
-            .. "[" .. encodeShape(shape.element) .. "]"
-    elseif shape.type == "set" then
-        return "S" .. formatInteger(shape.maximumSize)
-            .. (if shape.minimumSpecified then "," .. formatInteger(shape.minimumSize) else "")
-            .. "[" .. encodeShape(shape.element) .. "]"
-    elseif shape.type == "map" then
-        return "M" .. formatInteger(shape.maximumSize)
-            .. (if shape.minimumSpecified then "," .. formatInteger(shape.minimumSize) else "")
-            .. "[" .. encodeShape(shape.key)
-            .. "][" .. encodeShape(shape.value) .. "]"
-    elseif shape.type == "optional" then
-        return "O[" .. encodeShape(shape.value) .. "]"
-    elseif shape.type == "enum" then
-        local pieces = { "E", formatInteger(#shape.values), "[" }
-        for _, value in shape.values do
-            table.insert(pieces, formatInteger(#value))
-            table.insert(pieces, ":")
-            table.insert(pieces, value)
-        end
-        table.insert(pieces, "]")
-        return table.concat(pieces)
-    end
-
-    local minimumToken
-    local maximumToken
-
-    if shape.type == "boolean" then
-        minimumToken = "-"
-        maximumToken = "-"
-    elseif shape.type == "string" then
-        minimumToken = "-"
-        maximumToken = formatInteger(shape.maximumBytes)
-        if shape.minimumSpecified then maximumToken ..= "," .. formatInteger(shape.minimumBytes) end
-    elseif shape.type == "f32"
-        or shape.type == "Vector3F32"
-        or shape.type == "Vector2F32"
-        or shape.type == "CFrame"
-        or shape.type == "Color3"
-    then
-        minimumToken = float32Token(shape.minimum)
-        maximumToken = float32Token(shape.maximum)
-    elseif shape.type == "f16" or shape.type == "f24" or shape.type == "f64" then
-        minimumToken = Quantized.numberToken(shape.minimum)
-        maximumToken = Quantized.numberToken(shape.maximum)
-    else
-        minimumToken = formatInteger(shape.minimum)
-        maximumToken = formatInteger(shape.maximum)
-    end
-
-    local typeCode = TYPE_CODES[shape.type]
-    return "P" .. formatInteger(#typeCode) .. ":" .. typeCode .. "[" .. minimumToken .. "," .. maximumToken .. "]"
-end
-
-encodeShapeField = function(field)
-    return "F"
-        .. formatInteger(#field.name)
-        .. ":"
-        .. field.name
-        .. "="
-        .. encodeShape(field)
-end
-
-local function buildDescriptor(name, version, sortedEvents, sortedRequests, hasUnreliable, hasCodecShape,
-	hasNativeUnreliable, hasOrderedUnreliable, readinessEnabled, hasQueuedEvents, hasReferences, state, outboundBytes)
-    local hasRequests = #sortedRequests > 0
-    local hasRR6 = readinessEnabled or hasQueuedEvents
-	local hasRecursiveShapes = hasCodecShape or hasRequests or hasRR6 or hasOrderedUnreliable
-    local pieces = {
-        if state.hasTimestamp then "RR17|D"
-            elseif state.hasBoundedFormats or state.hasExtendedRpc or state.hasExtendedReferences then "RR16|D"
-            elseif state.hasBuffers then "RR15|D" elseif outboundBytes then "RR14|D" elseif state.bitPacking then "RR13|D"
-            elseif state.hasCompactCFrame then "RR12|D" elseif state.hasQuantizedVector then "RR11|D"
-            elseif state.hasQuantized then "RR10|D" elseif hasReferences then "RR9|D" elseif hasOrderedUnreliable then "RR8|D" elseif hasNativeUnreliable then "RR7|D" elseif hasRR6 then "RR6|D"
-            elseif hasRequests then "RR5|D" elseif hasCodecShape then "RR3|D"
-            elseif hasUnreliable then "RR2|D" else "RR1|D",
-        formatInteger(#name),
-        ":",
-        name,
-        "|V",
-        formatInteger(version),
-    }
-
-    if state.hasQuantized then table.insert(pieces, "|Q1,65536") end
-    if state.hasWideQuantized then table.insert(pieces, "|Q2,4294967296") end
-    if state.hasQuantizedVector then table.insert(pieces, "|VQ1") end
-    if state.hasCompactCFrame then table.insert(pieces, "|CF1") end
-    if state.bitPacking then table.insert(pieces, "|BP1") end
-    if state.hasBuffers then table.insert(pieces, "|BUF1,2,8187") end
-    if state.hasBoundedFormats then table.insert(pieces, "|BND1") end
-    if state.hasExtendedRpc then table.insert(pieces, "|RPC2,7") end
-    if state.hasExtendedReferences then table.insert(pieces, "|IR2,5,6") end
-    if outboundBytes then
-        table.insert(pieces, "|OB1," .. formatInteger(outboundBytes.capacity) .. ","
-            .. Quantized.numberToken(outboundBytes.refillPerSecond))
-    end
-    if hasReferences then table.insert(pieces, "|I4,16,8") end
-    if hasRR6 then
-        table.insert(pieces, if readinessEnabled then "|R1" else "|R0")
-    end
-    table.insert(pieces, "|N")
-    table.insert(pieces, formatInteger(#sortedEvents))
-
-    for _, entry in sortedEvents do
-        local event = entry.event
-        local directionCode = "S"
-
-        if event.direction == "ClientToServer" then
-            directionCode = "C"
-        end
-
-        table.insert(pieces, "|E")
-        table.insert(pieces, formatInteger(entry.id))
-        table.insert(pieces, ",")
-        table.insert(pieces, directionCode)
-        table.insert(pieces, ",")
-        if hasUnreliable or hasRecursiveShapes then
-		table.insert(pieces, if event.ordered then "O" elseif event.delivery == "Unreliable" then "U" else "R")
-            table.insert(pieces, ",")
-        end
-        if hasRR6 then
-            table.insert(pieces, if event.queue == "Batch" then "B"
-                elseif event.queue == "State" then "S" else "N")
-            table.insert(pieces, ",")
-        end
-        table.insert(pieces, formatInteger(#event.name))
-        table.insert(pieces, ":")
-        table.insert(pieces, event.name)
-        table.insert(pieces, ",")
-        table.insert(pieces, formatInteger(#event.fields))
-
-        for _, field in event.fields do
-            table.insert(pieces, if hasRecursiveShapes then encodeShapeField(field) else encodeField(field))
-        end
-        if event.timestampWindow ~= nil then
-            table.insert(pieces, "|TW" .. Quantized.numberToken(event.timestampWindow))
-        end
-    end
-
-    if hasRequests or hasRR6 then
-        table.insert(pieces, "|Q")
-        table.insert(pieces, formatInteger(#sortedRequests))
-
-        for _, entry in sortedRequests do
-            local method = entry.method
-            table.insert(pieces, "|R")
-            table.insert(pieces, formatInteger(method.id))
-            table.insert(pieces, ",")
-            table.insert(pieces, formatInteger(#method.name))
-            table.insert(pieces, ":")
-            table.insert(pieces, method.name)
-            if method.envelopeVersion == 2 then
-                table.insert(pieces, if method.direction == "ServerToClient" then ",S" else ",C")
-                table.insert(pieces, "," .. formatInteger(method.concurrency))
-                table.insert(pieces, if method.refusals then ",1" else ",0")
-            end
-            table.insert(pieces, ",")
-            table.insert(pieces, formatInteger(#method.request.fields))
-            table.insert(pieces, "[")
-
-            for _, field in method.request.fields do
-                table.insert(pieces, encodeShapeField(field))
-            end
-
-            table.insert(pieces, "]=")
-            table.insert(pieces, encodeShape(method.response.fields[1]))
-        end
-    end
-
-    local descriptor = table.concat(pieces)
-
-    if #descriptor > MAXIMUM_DESCRIPTOR_BYTES then
-        return nil
-    end
-
-    return descriptor
-end
-
 local function referenceBounds(fields)
     local present, count = false, 0
     for _, field in fields do
@@ -1342,7 +788,7 @@ local function referenceBounds(fields)
 end
 
 local function compileRequest(name, source, state, path)
-    if scanAllowedKeys(source, REQUEST_KEYS, 6, state, path) == nil then
+    if scanAllowedKeys(source, SchemaKeys.request, state, path) == nil then
         return nil
     end
 
@@ -1454,13 +900,13 @@ local function compileRequest(name, source, state, path)
         method.envelopeVersion = 2
         state.hasExtendedRpc = true
     end
-    if requestReferences or responseReferences then state.hasRpcReferences = true end
+    if requestReferences or responseReferences then state.hasReferences = true end
     return table.freeze(method)
 end
 
 
 local function compileDefinition(spec, state)
-    if scanAllowedKeys(spec, DEFINITION_KEYS, 7, state, "definition") == nil then
+    if scanAllowedKeys(spec, SchemaKeys.definition, state, "definition") == nil then
         return nil
     end
 
@@ -1481,17 +927,17 @@ local function compileDefinition(spec, state)
     elseif bitPacking ~= nil and type(bitPacking) ~= "boolean" then
         return reject(state, "bitPacking", "must be a boolean")
     end
-    local readinessEnabled = readinessOption == true
+    state.readinessEnabled = readinessOption == true
     state.bitPacking = bitPacking == true
     if outboundBytes ~= nil then
-        if scanAllowedKeys(outboundBytes, OUTBOUND_BYTE_KEYS, 2, state, "outboundBytes") == nil then return nil end
+        if scanAllowedKeys(outboundBytes, SchemaKeys.outboundBytes, state, "outboundBytes") == nil then return nil end
         local capacity, refill = rawget(outboundBytes, "capacity"), rawget(outboundBytes, "refillPerSecond")
         if not isIntegerInRange(capacity, 1, 33_554_432) then
             return reject(state, "outboundBytes.capacity", "must be an integer from 1 to 33554432")
         elseif type(refill) ~= "number" or not (refill > 0 and refill <= 16_777_216) then
             return reject(state, "outboundBytes.refillPerSecond", "must be finite, positive and at most 16777216")
         end
-        outboundBytes = table.freeze({ capacity = capacity, refillPerSecond = refill })
+        state.outboundBytes = table.freeze({ capacity = capacity, refillPerSecond = refill })
     end
 
     if type(events) ~= "table" or getmetatable(events) ~= nil then
@@ -1501,13 +947,7 @@ local function compileDefinition(spec, state)
     local eventCount = 0
     local seenIds = {}
     local sortedEvents = {}
-    local hasUnreliable = false
-    local hasCodecShape = false
-    local hasNativeUnreliable = false
-    local hasReferences = false
-    local hasOrderedUnreliable = false
     local hasOrderedClientToServer = false
-    local hasQueuedEvents = false
     local queuedById = {}
     local eventName = next(events)
 
@@ -1523,7 +963,7 @@ local function compileDefinition(spec, state)
         local eventPath = "events." .. eventName
         local sourceEvent = rawget(events, eventName)
 
-        if scanAllowedKeys(sourceEvent, EVENT_KEYS, 6, state, eventPath) == nil then
+        if scanAllowedKeys(sourceEvent, SchemaKeys.event, state, eventPath) == nil then
             return nil
         end
 
@@ -1594,7 +1034,7 @@ local function compileDefinition(spec, state)
             return reject(state, eventPath .. ".fields",
                 string.format("maximum Instance admission size exceeds %d bytes", admissionLimit))
         end
-        hasReferences = hasReferences or eventReferences
+        if eventReferences then state.hasReferences = true end
         if eventReferences and (delivery ~= "Reliable" or queue ~= nil) then
             state.hasExtendedReferences = true
         end
@@ -1623,14 +1063,14 @@ local function compileDefinition(spec, state)
 
         seenIds[id] = true
         if delivery == "Unreliable" then
-            hasUnreliable = true
-            hasNativeUnreliable = hasNativeUnreliable or (not ordered and not containsCodec)
+            state.hasUnreliable = true
+            if not ordered and not containsCodec then state.hasNativeUnreliable = true end
         end
         if ordered then
-            hasOrderedUnreliable = true
+            state.hasOrderedUnreliable = true
             hasOrderedClientToServer = hasOrderedClientToServer or direction == "ClientToServer"
         end
-        hasCodecShape = hasCodecShape or containsCodec
+        if containsCodec then state.hasCodecShape = true end
         local event = {
             id = id,
             name = eventName,
@@ -1652,7 +1092,7 @@ local function compileDefinition(spec, state)
         end
         if queue ~= nil then
             event.queue = queue
-            hasQueuedEvents = true
+            state.hasQueuedEvents = true
             local queued = {
                 id = id,
                 name = eventName,
@@ -1715,7 +1155,6 @@ local function compileDefinition(spec, state)
     if eventCount + requestCount == 0 then
         return reject(state, "events", "events and requests must contain at least one endpoint")
     end
-    hasReferences = hasReferences or state.hasRpcReferences == true
 
     table.sort(sortedEvents, function(left, right)
         return left.id < right.id
@@ -1726,7 +1165,7 @@ local function compileDefinition(spec, state)
     end)
 
     local readiness
-    if readinessEnabled then
+    if state.readinessEnabled then
         local byId = {}
         local count = 0
         for _, entry in sortedEvents do
@@ -1741,9 +1180,7 @@ local function compileDefinition(spec, state)
         readiness = table.freeze({ byId = table.freeze(byId), count = count, bytes = math.ceil(count / 8) })
     end
 
-    local descriptor = buildDescriptor(name, version, sortedEvents, sortedRequests, hasUnreliable,
-		hasCodecShape, hasNativeUnreliable, hasOrderedUnreliable, readinessEnabled, hasQueuedEvents, hasReferences, state, outboundBytes)
-
+    local descriptor = Descriptor.build(name, version, sortedEvents, sortedRequests, state)
     if descriptor == nil then
         return reject(state, "descriptor", "exceeds 4096 bytes")
     end
@@ -1766,19 +1203,19 @@ local function compileDefinition(spec, state)
     local compiled = {
         name = name,
         version = version,
-        hasUnreliable = hasUnreliable,
-        hasOrderedUnreliable = hasOrderedUnreliable,
+        hasUnreliable = state.hasUnreliable == true,
+        hasOrderedUnreliable = state.hasOrderedUnreliable == true,
         hasOrderedClientToServer = hasOrderedClientToServer,
         descriptor = descriptor,
         bitPacking = state.bitPacking or nil,
-        outboundBytes = outboundBytes,
+        outboundBytes = state.outboundBytes,
         byId = table.freeze(eventsById),
         events = table.freeze(eventsByName),
         requestsById = table.freeze(requestsById),
         requests = table.freeze(requestsByName),
     }
-    if hasReferences then compiled.hasReferences = true end
-    if hasQueuedEvents then
+    if state.hasReferences then compiled.hasReferences = true end
+    if state.hasQueuedEvents then
         compiled.queuedById = table.freeze(queuedById)
     end
     if readiness ~= nil then

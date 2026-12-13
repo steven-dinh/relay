@@ -1,41 +1,18 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
+local SessionGuid = require(if script then script.Parent.SessionGuid else "./SessionGuid")
 local FORMAT_VERSION = 3
 local REFERENCE_FORMAT_VERSION = 6
 local CONTROL_FORMAT_VERSION = 2
-local HEADER_BYTES = 11
-local REFERENCE_HEADER_BYTES = 12
-local OVERHEAD_BYTES = HEADER_BYTES - 3
-local MAXIMUM_BYTES = 900
+local OVERHEAD_BYTES = Limits.ORDERED_OVERHEAD_BYTES
+local HEADER_BYTES = 3 + OVERHEAD_BYTES
+local REFERENCE_HEADER_BYTES = 4 + OVERHEAD_BYTES
+local MAXIMUM_BYTES = Limits.UNRELIABLE_BYTES
 local MAXIMUM_COUNTER = 4_294_967_295
-local GUID_BYTES = 36
-local MAXIMUM_REFERENCES = 16
-local REFERENCE_BYTES = 8
+local SERIAL_MODULUS = MAXIMUM_COUNTER + 1
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
 local InstanceRefs = require(if script then script.Parent.InstanceRefs else "./InstanceRefs")
 local validSidecars = InstanceRefs.validSidecars
-
-local function validGuid(value)
-    if type(value) ~= "string" or #value ~= GUID_BYTES then return false end
-    for index = 1, GUID_BYTES do
-        local byte = string.byte(value, index)
-        if index == 9 or index == 14 or index == 19 or index == 24 then
-            if byte ~= 45 then return false end
-        elseif not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)) then
-            return false
-        end
-    end
-    return true
-end
-
-local function validGuidAt(packet, offset)
-    for index = 0, GUID_BYTES - 1 do
-        local byte = buffer.readu8(packet, offset + index)
-        if index == 8 or index == 13 or index == 18 or index == 23 then
-            if byte ~= 45 then return false end
-        elseif not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)) then
-            return false
-        end
-    end
-    return true
-end
 
 local function codecEvent(event)
     return table.freeze({
@@ -98,6 +75,13 @@ local function wrap(event, codecPacket, generation, sequence, sidecars, streamTi
     end
     if hasReferences and referenceCount > 0 then return packet, sidecars end
     return packet
+end
+
+local function prepare(event, generation, previous, streamTimestamp, codecPacket, ...)
+    local references = if event.hasReferences then table.pack(...) else nil
+    local sequence = ((previous or 0) + 1) % SERIAL_MODULUS
+    local packet = wrap(event, codecPacket, generation, sequence, references, streamTimestamp)
+    return packet, sequence, references
 end
 
 local function peek(event, outerEndpointId, packet, sidecars)
@@ -164,8 +148,27 @@ local function decode(event, packet, header, decodeCodec, sidecars)
     return nil
 end
 
+-- The caller commits the serial only after any endpoint-specific validation, including timestamps.
+local function read(event, endpointId, generation, previous, decodeCodec, packet, ...)
+    local extra = select("#", ...)
+    if extra > MAXIMUM_REFERENCES then return nil, nil, "invalidPayload" end
+    local references = if extra > 0 then table.pack(...) else nil
+    local header = peek(event, endpointId, packet, references)
+    if header == nil then return nil, nil, "invalidPayload" end
+    if header.generation ~= generation or (generation == 0 and event.direction == "ClientToServer") then
+        return nil, nil, "stale"
+    end
+    if previous ~= nil then
+        local difference = (header.sequence - previous) % SERIAL_MODULUS
+        if difference == 0 or difference >= SERIAL_MODULUS / 2 then return nil, nil, "stale" end
+    end
+    local values = table.pack(decode(event, packet, header, decodeCodec, references))
+    if values[1] ~= true then return nil, nil, "invalidPayload" end
+    return values, header.sequence
+end
+
 local function hello(clientGuid)
-    if not validGuid(clientGuid) then return nil end
+    if not SessionGuid.valid(clientGuid) then return nil end
     local packet = buffer.create(38)
     buffer.writeu8(packet, 0, CONTROL_FORMAT_VERSION)
     buffer.writeu8(packet, 1, 32)
@@ -177,14 +180,14 @@ local function readHello(packet)
     if typeof(packet) ~= "buffer" then return nil end
     local length = buffer.len(packet)
     if length ~= 38 or buffer.readu8(packet, 0) ~= CONTROL_FORMAT_VERSION
-        or buffer.readu8(packet, 1) ~= 32 or not validGuidAt(packet, 2) then
+        or buffer.readu8(packet, 1) ~= 32 or not SessionGuid.validAt(packet, 2) then
         return nil
     end
-    return buffer.readstring(packet, 2, GUID_BYTES)
+    return buffer.readstring(packet, 2, SessionGuid.BYTES)
 end
 
 local function initialization(clientGuid, generation)
-    if not validGuid(clientGuid) or type(generation) ~= "number" or generation % 1 ~= 0
+    if not SessionGuid.valid(clientGuid) or type(generation) ~= "number" or generation % 1 ~= 0
         or generation < 1 or generation > MAXIMUM_COUNTER then
         return nil
     end
@@ -200,16 +203,20 @@ local function readInitialization(packet)
     if typeof(packet) ~= "buffer" then return nil end
     local length = buffer.len(packet)
     if length ~= 42 or buffer.readu8(packet, 0) ~= CONTROL_FORMAT_VERSION
-        or buffer.readu8(packet, 1) ~= 33 or not validGuidAt(packet, 2) then
+        or buffer.readu8(packet, 1) ~= 33 or not SessionGuid.validAt(packet, 2) then
         return nil
     end
     local generation = buffer.readu32(packet, 38)
     if generation == 0 then return nil end
-    return table.freeze({ clientGuid = buffer.readstring(packet, 2, GUID_BYTES), generation = generation })
+    return table.freeze({ clientGuid = buffer.readstring(packet, 2, SessionGuid.BYTES), generation = generation })
 end
 
 return table.freeze({
+    MAXIMUM_GENERATION = MAXIMUM_COUNTER,
+    OVERHEAD_BYTES = OVERHEAD_BYTES,
     codecEvent = codecEvent,
+    prepare = prepare,
+    read = read,
     wrap = wrap,
     peek = peek,
     decode = decode,

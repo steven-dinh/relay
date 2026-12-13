@@ -30,26 +30,17 @@ local BatchFrame = luau.load(fs.readFile("src/internal/BatchFrame.luau"), {
 		buffer = countedBuffer,
 		table = countedTable,
 		require = function(path)
+			if path == "./ProtocolLimits" then return require("../src/internal/ProtocolLimits") end
 			assert(path == "./InstanceRefs")
 			return countedRefs
 		end,
 	},
 	injectGlobals = true,
 })()
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		buffer = countedBuffer,
-		require = function(path)
-			assert(path == "./CompositeCodec")
-			return CompositeCodec
-		end,
-	},
-	injectGlobals = true,
-})()
+local Frame = require("./support/NativeCodec").loadFrame({ buffer = countedBuffer })
 
 assert(table.isfrozen(BatchFrame), "batch frame exports must be frozen")
-local exports = { header = true, open = true, scan = true, readBody = true, wrap = true, wrapFullPlainFifo = true, snapshotEncode = true }
+local exports = { header = true, open = true, scan = true, readBody = true, wrap = true, wrapPlainFifo = true, snapshotEncode = true }
 local exportCount = 0
 for key, value in BatchFrame do
 	exportCount += 1
@@ -295,7 +286,8 @@ buffer.writeu8(wrongCodecBody, 0, 2)
 local zeroIdBody = body(7)
 buffer.writeu16(zeroIdBody, 1, 0)
 operations.creates = 0
-assert(BatchFrame.wrap(1, { wrongCodecBody }, 8_192) == nil
+assert(BatchFrame.wrap(1, { buffer.create(0) }, 8_192) == nil
+	and BatchFrame.wrap(1, { wrongCodecBody }, 8_192) == nil
 	and BatchFrame.wrap(1, { zeroIdBody }, 8_192) == nil and operations.creates == 0,
 	"invalid body headers reject before envelope allocation")
 local thirtyTwoBodies = table.create(32)
@@ -390,7 +382,8 @@ assert(buffer.readu8(referencePacket, 0) == 5 and buffer.readu8(referencePacket,
 	and outgoingReferences[1] == reference,
 	"format-5 keeps the local format-4 body and charges one native sidecar")
 operations.creates = 0
-assert(BatchFrame.wrap(1, { { body = referenceBody } }, 8_192) == nil
+assert(BatchFrame.wrap(1, { referenceBody }, 8_192) == nil
+	and BatchFrame.wrap(1, { { body = referenceBody } }, 8_192) == nil
 	and BatchFrame.wrap(1, { { body = referenceBody, references = table.pack(false) } }, 8_192) == nil
 	and operations.creates == 0,
 	"outgoing reference rows reject missing or non-Instance sidecars before envelope allocation")
@@ -485,16 +478,28 @@ assert(BatchFrame.wrap(1, { { body = overUnreliableReferenceBody, references = t
 	and operations.creates == 0,
 	"queued Unreliable format-5 rejects payload plus sidecars over 900 before allocation")
 
-do
-	local records = table.create(32)
-	for index = 1, 32 do records[index] = body(if index % 2 == 0 then 7 else 8) end
-	local generic = assert(BatchFrame.wrap(1, records, 8_192))
-	local size = buffer.len(generic)
-	local packed = assert(BatchFrame.wrapFullPlainFifo(records, size))
-	assert(bytes(packed) == bytes(generic), "full plain FIFO must preserve wire bytes and row order")
-	assert(BatchFrame.wrapFullPlainFifo(records, size - 1) == nil and BatchFrame.wrapFullPlainFifo(records, size + 1) == nil)
-	buffer.writeu16(records[32], 1, 0)
-	assert(BatchFrame.wrapFullPlainFifo(records, size) == nil, "invalid event IDs must use the checked packer")
+for _, limit in { 900, 8_192 } do
+	for _, count in { 1, 4, 32 } do
+		local records = table.create(count)
+		for index = 1, count do records[index] = body(if index % 2 == 0 then 7 else 8) end
+		local generic = assert(BatchFrame.wrap(1, records, limit))
+		local size = buffer.len(generic)
+		local packed = assert(BatchFrame.wrapPlainFifo(records, size, limit))
+		assert(bytes(packed) == bytes(generic), "plain FIFO must preserve wire bytes and row order")
+		assert(BatchFrame.wrapPlainFifo(records, size - 1, limit) == nil
+			and BatchFrame.wrapPlainFifo(records, size + 1, limit) == nil)
+		buffer.writeu16(records[count], 1, 0)
+		assert(BatchFrame.wrapPlainFifo(records, size, limit) == nil, "invalid event IDs reject")
+	end
+	local full = buffer.create(limit - 5)
+	buffer.writeu8(full, 0, 1)
+	buffer.writeu16(full, 1, 7)
+	assert(bytes(BatchFrame.wrapPlainFifo({ full }, limit, limit)) == bytes(BatchFrame.wrap(1, { full }, limit)))
+	operations.creates = 0
+	assert(BatchFrame.wrapPlainFifo({ full }, limit + 1, limit) == nil
+		and BatchFrame.wrapPlainFifo({}, 8, limit) == nil
+		and BatchFrame.wrapPlainFifo(table.create(33, full), limit, limit) == nil
+		and operations.creates == 0, "invalid channel bounds reject before allocation")
 end
 
 print("PASS Relay.BatchFrame bounded format-2 framing and body ownership")

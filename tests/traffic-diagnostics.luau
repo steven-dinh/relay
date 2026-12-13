@@ -290,6 +290,21 @@ client:Destroy()
 
 local ServerRuntime = require("./support/ServerRuntime")
 
+for _, invalid in { false, { traffic = 1 }, { reports = "true" }, { extra = true }, setmetatable({}, {}) } do
+	local clientValue, clientError = clientRuntime.module.create(clientDefinition, {
+		startupTimeoutSeconds = 3, diagnostics = invalid,
+	})
+	local serverValue, serverError = ServerRuntime.new().server.create(clientDefinition, {
+		inboundRate = {
+			perPlayer = { capacity = 16, refillPerSecond = 1 },
+			aggregate = { capacity = 32, refillPerSecond = 1 },
+		},
+		diagnostics = invalid,
+	})
+	assert(clientValue == nil and clientError.code == "InvalidOptions"
+		and serverValue == nil and serverError.code == "InvalidOptions")
+end
+
 local queuedClientDefinition = assert(Definition.define({ name = "TrafficQueuedClientAttribution", version = 1,
 	events = {
 		ClientOnly = { id = 14, direction = "ClientToServer", queue = "Batch",
@@ -610,7 +625,34 @@ assert(serverRequestChannel.submittedRecords == beforeServerRequest.channels.Rel
 		+ buffer.len(serverRequestBody),
 	"server-initiated RPC requests count one full channel envelope and body-only method units")
 serverPending:Cancel()
+serverRequestRuntime.throwFire = true
+local failed, issue = serverRequestServer.requests.Push:Request(serverRequestPlayer, 3, 8)
+local failedTraffic = serverRequestServer:GetDiagnostics().traffic.channels.Reliable
+assert(failed == nil and issue.code == "TransportFailure" and serverRequestRuntime:activeTimers() == 0
+	and failedTraffic.submittedRecords == serverRequestChannel.submittedRecords + 1
+	and failedTraffic.sentPackets == serverRequestChannel.sentPackets,
+	"a failed native request retains submission but releases the pending timer")
 serverRequestServer:Destroy()
+
+do
+	local runtime = ClientRuntime.create()
+	local _, _, remote = runtime:transport(Definition.get(serverRequestDefinition).descriptor, false)
+	local session = assert(runtime.module.create(serverRequestDefinition, {
+		startupTimeoutSeconds = 3, diagnostics = { traffic = true },
+	}))
+	local old = assert(session.requests.Push:Connect(function() return false end))
+	old:Disconnect()
+	assert(session.requests.Push:Connect(function() return true end))
+	old:Disconnect()
+	assert(session:Start())
+	runtime.afterFire = function() session:Destroy() end
+	remote.OnClientEvent:fire(0, serverRequestPacket)
+	local snapshot = session:GetDiagnostics()
+	local reply = snapshot.traffic.endpoints[22].channels.Reliable
+	assert(snapshot.state == "Destroyed" and #runtime.fires == 1
+		and reply.submittedRecords == 1 and reply.sentPackets == 0 and snapshot.counters.sendHandoffs == 0,
+		"an old connection cannot detach a replacement, and teardown during its reply freezes sent counters")
+end
 
 local timestampDefinition = assert(Definition.define({ name = "TrafficQueuedTimestamp", version = 1, events = {
 	Good = { id = 25, direction = "ClientToServer", queue = "Batch", timestampWindow = 0.5,

@@ -3,6 +3,14 @@ local Relay = require("../../src/init")
 local Snapshot = require("./schema-helpers-shapes")
 local s = Relay.schema
 
+local function dynamicKeys(extra: boolean?)
+    return Relay.define({ name = "DynamicKeys", version = 1, extra = extra, events = {
+        Input = { id = 1, direction = "ClientToServer" :: "ClientToServer", extra = extra,
+            fields = s.ordered({ name = "n", type = "u8" :: "u8", extra = extra }) },
+    } })
+end
+assert((dynamicKeys(nil)))
+
 local function bind<N, S>(name: N, shape: S): S & { name: N }
     return s.field(name, shape)
 end

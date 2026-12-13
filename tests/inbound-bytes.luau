@@ -216,15 +216,31 @@ do
     server:Destroy()
 end
 
--- Measured zero-byte buffers retain the one-unit admission minimum.
-do
-    local runtime, players, server, remote = setup(options(bytes(1), 64, 128, { traffic = true }))
+-- Observation and admission share a measurement, but only admission floors zero to one unit.
+for _, traffic in { false, true } do
+    local runtime, players, server, remote = setup(options(bytes(1), 64, 128, { traffic = traffic }))
     remote.OnServerEvent:Fire(players[1], 7, buffer.create(0))
     remote.OnServerEvent:Fire(players[1], 7, buffer.create(0))
     local snapshot = server:GetDiagnostics()
     assert(snapshot.counters.noListener == 1 and snapshot.counters.perPlayerBytes == 1
-        and snapshot.traffic.channels.Reliable.receivedBytes == 0,
+        and (not traffic or snapshot.traffic.channels.Reliable.receivedBytes == 0),
         "measured empty buffers report zero content but each attempt still costs one admission unit")
+    server:Destroy()
+
+    local frame = buffer.create(4)
+    buffer.writeu8(frame, 0, 4)
+    buffer.writeu16(frame, 1, 7)
+    buffer.writeu8(frame, 3, 1)
+    local reference = roblox.Instance.new("Part")
+    runtime, players, server, remote = setup(options(bytes(12), 64, 128, { traffic = traffic }))
+    remote.OnServerEvent:Fire(players[1], 7, frame, {})
+    remote.OnServerEvent:Fire(players[1], 7, frame, reference)
+    remote.OnServerEvent:Fire(players[1], 7, true)
+    snapshot = server:GetDiagnostics()
+    assert(snapshot.counters.noListener == 1 and snapshot.counters.perPlayerBytes == 2
+        and (not traffic or (snapshot.traffic.channels.Reliable.receivedBytes == 16
+            and snapshot.traffic.channels.Reliable.unmeasuredPackets == 1)),
+        "bad sidecars fail closed and one valid reference consumes eight units with traffic on or off")
     server:Destroy()
 end
 

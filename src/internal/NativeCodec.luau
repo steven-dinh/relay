@@ -1,26 +1,11 @@
-local FIXED_BYTES = table.freeze({
-	robloxEnum = 4,
-	UDim = 12,
-	UDim2 = 24,
-	NumberRange = 16,
-	Rect = 32,
-	BrickColor = 2,
-	Vector2int16 = 4,
-	Vector3int16 = 6,
-	NumberSequenceKeypoint = 24,
-	ColorSequenceKeypoint = 32,
-	Color3RGB8 = 3,
-	TweenInfo = 29,
-	DateTime = 8,
-	Ray = 48,
-	Axes = 1,
-	Faces = 1,
-	Region3 = 48,
-	Region3int16 = 12,
-	PhysicalProperties = 48,
-	Font = 9,
-})
-local MINIMUM_PHYSICAL_DENSITY = 0.00009999999747378752
+local Layout = require(if script then script.Parent.NativeLayout else "./NativeLayout")
+local FIXED_BYTES = Layout.FIXED_BYTES
+local PATH_WAYPOINT_HEADER_BYTES = Layout.PATH_WAYPOINT_HEADER_BYTES
+local MINIMUM_PHYSICAL_DENSITY = Layout.MINIMUM_PHYSICAL_DENSITY
+local MAXIMUM_ALLOWLIST_VALUES = Layout.MAXIMUM_ALLOWLIST_VALUES
+local MINIMUM_SEQUENCE_KEYPOINTS = Layout.MINIMUM_SEQUENCE_KEYPOINTS
+local NUMBER_COMPONENTS = FIXED_BYTES.NumberSequenceKeypoint / 8
+local COLOR_COMPONENTS = FIXED_BYTES.ColorSequenceKeypoint / 8
 local COLOR3_RGB8_CONSTRUCTION_ALLOWANCE = 2 ^ -24
 local COLOR3_RGB8_MAXIMUM_ERROR = 1 / 510 + COLOR3_RGB8_CONSTRUCTION_ALLOWANCE
 local AXIS_NAMES = table.freeze({ "X", "Y", "Z" })
@@ -174,7 +159,8 @@ local function compileEnumPolicy(records, familyName)
 	local count, maximumIndex = 0, 0
 	for index, record in records do
 		count += 1
-		if count > 32 or type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > 32 then
+		if count > MAXIMUM_ALLOWLIST_VALUES or type(index) ~= "number" or index % 1 ~= 0
+			or index < 1 or index > MAXIMUM_ALLOWLIST_VALUES then
 			return nil
 		end
 		if index > maximumIndex then maximumIndex = index end
@@ -231,7 +217,8 @@ local function validEnumShape(shape)
 	local count, maximumIndex = 0, 0
 	for index, value in shape.values do
 		count += 1
-		if count > 32 or type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > 32 then return nil end
+		if count > MAXIMUM_ALLOWLIST_VALUES or type(index) ~= "number" or index % 1 ~= 0
+			or index < 1 or index > MAXIMUM_ALLOWLIST_VALUES then return nil end
 		if index > maximumIndex then maximumIndex = index end
 		if typeof(value) ~= "EnumItem" or value.EnumType ~= shape.enumType
 			or not integer(value.Value, -2_147_483_648, 2_147_483_647) then return nil end
@@ -252,7 +239,8 @@ local function validBrickColors(shape)
 	local count, maximumIndex = 0, 0
 	for index, value in shape.values do
 		count += 1
-		if count > 32 or type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > 32 then return nil end
+		if count > MAXIMUM_ALLOWLIST_VALUES or type(index) ~= "number" or index % 1 ~= 0
+			or index < 1 or index > MAXIMUM_ALLOWLIST_VALUES then return nil end
 		if index > maximumIndex then maximumIndex = index end
 		if typeof(value) ~= "BrickColor" or not integer(value.Number, 0, 65_535) then return nil end
 	end
@@ -272,7 +260,8 @@ local function validFamilies(shape)
 	local ordinals = {}
 	for index, family in shape.families do
 		count += 1
-		if count > 32 or type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > 32
+		if count > MAXIMUM_ALLOWLIST_VALUES or type(index) ~= "number" or index % 1 ~= 0
+			or index < 1 or index > MAXIMUM_ALLOWLIST_VALUES
 			or type(family) ~= "string" or #family < 1 or #family > 256 then return nil end
 		if index > maximumIndex then maximumIndex = index end
 		if ordinals[family] ~= nil then return nil end
@@ -417,7 +406,7 @@ local function validSequenceTimes(values, count, width)
 end
 
 local function sequenceComponents(shape, kind, points, count)
-	local width = if kind == "NumberSequence" then 3 else 4
+	local width = if kind == "NumberSequence" then NUMBER_COMPONENTS else COLOR_COMPONENTS
 	local components = table.create(count * width)
 	for index = 1, count do
 		local point = rawget(points, index)
@@ -473,13 +462,12 @@ local function makeSequenceFromComponents(kind, components, count, width, shape)
 	return sequence
 end
 
-local function normalize(shape, policyData, value)
-	local kind: string = shape.type
+local function normalize(kind: string, fixedBytes, shape, policyData, value)
 	if kind == "robloxEnum" then
 		if typeof(value) ~= "EnumItem" or value.EnumType ~= shape.enumType then return false end
 		local allowed = policyData.byValue[value.Value]
 		if allowed == nil or allowed.Name ~= value.Name then return false end
-		return true, allowed, 4
+		return true, allowed, fixedBytes
 	elseif kind == "UDim" then
 		if typeof(value) ~= "UDim" then return false end
 		local scale = positiveZero(value.Scale)
@@ -488,7 +476,7 @@ local function normalize(shape, policyData, value)
 			or not integer(offset, shape.minimumOffset, shape.maximumOffset) then return false end
 		local result = protectedMake(makeUDim, scale, offset)
 		if not exactUDim(result, scale, offset) then return false end
-		return true, result, 12
+		return true, result, fixedBytes
 	elseif kind == "UDim2" then
 		if typeof(value) ~= "UDim2" then return false end
 		local x, y = value.X, value.Y
@@ -501,7 +489,7 @@ local function normalize(shape, policyData, value)
 			or not integer(offsetY, shape.minimumOffset, shape.maximumOffset) then return false end
 		local result = protectedMake(makeUDim2, scaleX, offsetX, scaleY, offsetY)
 		if not exactUDim2(result, scaleX, offsetX, scaleY, offsetY) then return false end
-		return true, result, 24
+		return true, result, fixedBytes
 	elseif kind == "NumberRange" then
 		if typeof(value) ~= "NumberRange" then return false end
 		local minimum, maximum = positiveZero(value.Min), positiveZero(value.Max)
@@ -509,7 +497,7 @@ local function normalize(shape, policyData, value)
 			or minimum > maximum then return false end
 		local result = protectedMake(makeNumberRange, minimum, maximum)
 		if typeof(result) ~= "NumberRange" or not sameNumber(result.Min, minimum) or not sameNumber(result.Max, maximum) then return false end
-		return true, result, 16
+		return true, result, fixedBytes
 	elseif kind == "Rect" then
 		if typeof(value) ~= "Rect" then return false end
 		local minimum, maximum = value.Min, value.Max
@@ -524,19 +512,19 @@ local function normalize(shape, policyData, value)
 		if not exactVector2(minVector, minX, minY) or not exactVector2(maxVector, maxX, maxY) then return false end
 		local result = protectedMake(makeRect, minVector, maxVector)
 		if typeof(result) ~= "Rect" or not exactVector2(result.Min, minX, minY) or not exactVector2(result.Max, maxX, maxY) then return false end
-		return true, result, 32
+		return true, result, fixedBytes
 	elseif kind == "BrickColor" then
 		if typeof(value) ~= "BrickColor" then return false end
 		local color = policyData[value.Number]
 		if color == nil then return false end
-		return true, color, 2
+		return true, color, fixedBytes
 	elseif kind == "Vector2int16" then
 		if typeof(value) ~= "Vector2int16" then return false end
 		local x, y = value.X, value.Y
 		if not integer(x, shape.minimum, shape.maximum) or not integer(y, shape.minimum, shape.maximum) then return false end
 		local result = protectedMake(makeVector2int16, x, y)
 		if not exactVector2int16(result, x, y) then return false end
-		return true, result, 4
+		return true, result, fixedBytes
 	elseif kind == "Vector3int16" then
 		if typeof(value) ~= "Vector3int16" then return false end
 		local x, y, z = value.X, value.Y, value.Z
@@ -544,7 +532,7 @@ local function normalize(shape, policyData, value)
 			or not integer(z, shape.minimum, shape.maximum) then return false end
 		local result = protectedMake(makeVector3int16, x, y, z)
 		if not exactVector3int16(result, x, y, z) then return false end
-		return true, result, 6
+		return true, result, fixedBytes
 	elseif kind == "Color3RGB8" then
 		if typeof(value) ~= "Color3" then return false end
 		local red, green, blue = value.R, value.G, value.B
@@ -554,12 +542,12 @@ local function normalize(shape, policyData, value)
 		if result == nil or math.abs(red - result.R) > COLOR3_RGB8_MAXIMUM_ERROR
 			or math.abs(green - result.G) > COLOR3_RGB8_MAXIMUM_ERROR
 			or math.abs(blue - result.B) > COLOR3_RGB8_MAXIMUM_ERROR then return false end
-		return true, result, 3
+		return true, result, fixedBytes
 	elseif kind == "NumberSequence" or kind == "ColorSequence" then
 		if typeof(value) ~= kind then return false end
 		local points = value.Keypoints
 		local count = denseBoundedCount(points, shape.maximumKeypoints)
-		if count == nil or count < 2 then return false end
+		if count == nil or count < MINIMUM_SEQUENCE_KEYPOINTS then return false end
 		local components, width = sequenceComponents(shape, kind, points, count)
 		if components == nil then return false end
 		local result = makeSequenceFromComponents(kind, components, count, width, shape)
@@ -572,7 +560,7 @@ local function normalize(shape, policyData, value)
 			or not inRange(envelope, 0, shape.maximumEnvelope) then return false end
 		local result = protectedMake(makeNumberSequenceKeypoint, time, number, envelope)
 		if not exactNumberKeypoint(result, time, number, envelope) then return false end
-		return true, result, 24
+		return true, result, fixedBytes
 	elseif kind == "ColorSequenceKeypoint" then
 		if typeof(value) ~= kind or typeof(value.Value) ~= "Color3" then return false end
 		local time = positiveZero(value.Time)
@@ -583,7 +571,7 @@ local function normalize(shape, policyData, value)
 		if not exactColor(color, red, green, blue) then return false end
 		local result = protectedMake(makeColorSequenceKeypoint, time, color)
 		if not exactColorKeypoint(result, time, red, green, blue) then return false end
-		return true, result, 32
+		return true, result, fixedBytes
 	elseif kind == "TweenInfo" then
 		if typeof(value) ~= kind then return false end
 		local time, delayTime = positiveZero(value.Time), positiveZero(value.DelayTime)
@@ -599,14 +587,14 @@ local function normalize(shape, policyData, value)
 			or result.RepeatCount ~= repeatCount or result.Reverses ~= reverses
 			or validPolicyItem(policyData.EasingStyle, result.EasingStyle) ~= style
 			or validPolicyItem(policyData.EasingDirection, result.EasingDirection) ~= direction then return false end
-		return true, result, 29
+		return true, result, fixedBytes
 	elseif kind == "DateTime" then
 		if typeof(value) ~= kind then return false end
 		local milliseconds = value.UnixTimestampMillis
 		if not integer(milliseconds, shape.minimum, shape.maximum) then return false end
 		local result = protectedMake(makeDateTime, milliseconds)
 		if typeof(result) ~= kind or result.UnixTimestampMillis ~= milliseconds then return false end
-		return true, result, 8
+		return true, result, fixedBytes
 	elseif kind == "Ray" then
 		if typeof(value) ~= kind or typeof(value.Origin) ~= "Vector3" or typeof(value.Direction) ~= "Vector3" then return false end
 		local ox, oy, oz = positiveZero(value.Origin.X), positiveZero(value.Origin.Y), positiveZero(value.Origin.Z)
@@ -619,13 +607,13 @@ local function normalize(shape, policyData, value)
 		local result = protectedMake(makeRay, origin, direction)
 		if typeof(result) ~= kind or not exactVector3(result.Origin, ox, oy, oz)
 			or not exactVector3(result.Direction, dx, dy, dz) then return false end
-		return true, result, 48
+		return true, result, fixedBytes
 	elseif kind == "Axes" or kind == "Faces" then
 		if typeof(value) ~= kind then return false end
 		local names = if kind == "Axes" then AXIS_NAMES else FACE_NAMES
 		local mask = maskFromFlags(value, names)
 		if mask == nil then return false end
-		return true, value, 1
+		return true, value, fixedBytes
 	elseif kind == "Region3" then
 		if typeof(value) ~= kind or typeof(value.CFrame) ~= "CFrame" or typeof(value.Size) ~= "Vector3" then return false end
 		local center = value.CFrame.Position
@@ -642,7 +630,7 @@ local function normalize(shape, policyData, value)
 		local result = protectedMake(makeRegion3, minimum, maximum)
 		if typeof(result) ~= kind or typeof(result.CFrame) ~= "CFrame" or typeof(result.Size) ~= "Vector3"
 			or not exactVector3(result.CFrame.Position, cx, cy, cz) or not exactVector3(result.Size, sx, sy, sz) then return false end
-		return true, result, 48
+		return true, result, fixedBytes
 	elseif kind == "Region3int16" then
 		if typeof(value) ~= kind then return false end
 		local minimum, maximum = value.Min, value.Max
@@ -658,7 +646,7 @@ local function normalize(shape, policyData, value)
 		local result = protectedMake(makeRegion3int16, minVector, maxVector)
 		if typeof(result) ~= kind or not exactVector3int16(result.Min, minX, minY, minZ)
 			or not exactVector3int16(result.Max, maxX, maxY, maxZ) then return false end
-		return true, result, 12
+		return true, result, fixedBytes
 	elseif kind == "PhysicalProperties" then
 		if typeof(value) ~= kind then return false end
 		local density = positiveZero(value.Density)
@@ -675,7 +663,7 @@ local function normalize(shape, policyData, value)
 			or not sameNumber(result.Elasticity, elasticity) or not sameNumber(result.FrictionWeight, frictionWeight)
 			or not sameNumber(result.ElasticityWeight, elasticityWeight)
 			or not sameNumber(result.AcousticAbsorption, absorption) then return false end
-		return true, result, 48
+		return true, result, fixedBytes
 	elseif kind == "Font" then
 		if typeof(value) ~= kind then return false end
 		local family = value.Family
@@ -686,7 +674,7 @@ local function normalize(shape, policyData, value)
 		local result = protectedMake(makeFont, family, weight, style)
 		if typeof(result) ~= kind or result.Family ~= family or validPolicyItem(policyData.FontWeight, result.Weight) ~= weight
 			or validPolicyItem(policyData.FontStyle, result.Style) ~= style then return false end
-		return true, result, 9
+		return true, result, fixedBytes
 	elseif kind == "PathWaypoint" then
 		if typeof(value) ~= kind or typeof(value.Position) ~= "Vector3" then return false end
 		local position = value.Position
@@ -700,21 +688,19 @@ local function normalize(shape, policyData, value)
 		local result = protectedMake(makePathWaypoint, ownedPosition, action, label)
 		if typeof(result) ~= kind or not exactVector3(result.Position, x, y, z)
 			or validPolicyItem(policyData.PathWaypointAction, result.Action) ~= action or result.Label ~= label then return false end
-		return true, result, 30 + #label
+		return true, result, PATH_WAYPOINT_HEADER_BYTES + #label
 	end
 	return false
 end
 
-local function decode(shape, policyData, state)
-	local kind: string = shape.type
-	local fixedBytes = FIXED_BYTES[kind]
+local function decode(kind: string, fixedBytes, shape, policyData, state)
 	if fixedBytes ~= nil and not hasBytes(state, fixedBytes) then return false end
 	local offset = state.offset
 	if kind == "robloxEnum" then
 		local number = buffer.readi32(state.value, offset)
 		local item = policyData.byValue[number]
 		if item == nil then return false end
-		state.offset = offset + 4
+		state.offset = offset + fixedBytes
 		return true, item
 	elseif kind == "UDim" then
 		local scale = positiveZero(buffer.readf64(state.value, offset))
@@ -723,7 +709,7 @@ local function decode(shape, policyData, state)
 			or not integer(componentOffset, shape.minimumOffset, shape.maximumOffset) then return false end
 		local value = protectedMake(makeUDim, scale, componentOffset)
 		if not exactUDim(value, scale, componentOffset) then return false end
-		state.offset = offset + 12
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "UDim2" then
 		local scaleX = positiveZero(buffer.readf64(state.value, offset))
@@ -736,7 +722,7 @@ local function decode(shape, policyData, state)
 			or not integer(offsetY, shape.minimumOffset, shape.maximumOffset) then return false end
 		local value = protectedMake(makeUDim2, scaleX, offsetX, scaleY, offsetY)
 		if not exactUDim2(value, scaleX, offsetX, scaleY, offsetY) then return false end
-		state.offset = offset + 24
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "NumberRange" then
 		local values, nextOffset = readNumbers(state, 2)
@@ -766,7 +752,7 @@ local function decode(shape, policyData, state)
 		local number = buffer.readu16(state.value, offset)
 		local color = policyData[number]
 		if color == nil then return false end
-		state.offset = offset + 2
+		state.offset = offset + fixedBytes
 		return true, color
 	elseif kind == "Vector2int16" then
 		local values, nextOffset = readI16s(state, 2)
@@ -792,7 +778,7 @@ local function decode(shape, policyData, state)
 			buffer.readu8(state.value, offset + 2)
 		local value = makeColor3RGB8(red, green, blue)
 		if value == nil then return false end
-		state.offset = offset + 3
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "NumberSequenceKeypoint" then
 		local values = readNumbers(state, 3)
@@ -802,7 +788,7 @@ local function decode(shape, policyData, state)
 			or not inRange(envelope, 0, shape.maximumEnvelope) then return false end
 		local value = protectedMake(makeNumberSequenceKeypoint, time, number, envelope)
 		if not exactNumberKeypoint(value, time, number, envelope) then return false end
-		state.offset = offset + 24
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "ColorSequenceKeypoint" then
 		local values = readNumbers(state, 4)
@@ -814,14 +800,14 @@ local function decode(shape, policyData, state)
 		if not exactColor(color, red, green, blue) then return false end
 		local value = protectedMake(makeColorSequenceKeypoint, time, color)
 		if not exactColorKeypoint(value, time, red, green, blue) then return false end
-		state.offset = offset + 32
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "NumberSequence" or kind == "ColorSequence" then
 		if not hasBytes(state, 1) then return false end
 		local count = buffer.readu8(state.value, offset)
-		local width = if kind == "NumberSequence" then 3 else 4
+		local width = if kind == "NumberSequence" then NUMBER_COMPONENTS else COLOR_COMPONENTS
 		local maximumKeypoints = shape.maximumKeypoints
-		if count < 2 or count > maximumKeypoints or count * width * 8 > state.length - (offset + 1) then return false end
+		if count < MINIMUM_SEQUENCE_KEYPOINTS or count > maximumKeypoints or count * width * 8 > state.length - (offset + 1) then return false end
 		local components = table.create(count * width)
 		local readOffset = offset + 1
 		for index = 1, count * width do
@@ -860,14 +846,14 @@ local function decode(shape, policyData, state)
 			or value.RepeatCount ~= repeatCount or value.Reverses ~= (reverses == 1)
 			or validPolicyItem(policyData.EasingStyle, value.EasingStyle) ~= style
 			or validPolicyItem(policyData.EasingDirection, value.EasingDirection) ~= direction then return false end
-		state.offset = offset + 29
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "DateTime" then
 		local milliseconds = buffer.readf64(state.value, offset)
 		if not integer(milliseconds, shape.minimum, shape.maximum) then return false end
 		local value = protectedMake(makeDateTime, milliseconds)
 		if typeof(value) ~= kind or value.UnixTimestampMillis ~= milliseconds then return false end
-		state.offset = offset + 8
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "Ray" then
 		local values, nextOffset = readNumbers(state, 6)
@@ -896,7 +882,7 @@ local function decode(shape, policyData, state)
 		end
 		local value = protectedMake(if kind == "Axes" then makeAxesFromItems else makeFacesFromItems, items)
 		if typeof(value) ~= kind or maskFromFlags(value, names) ~= mask then return false end
-		state.offset = offset + 1
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "Region3" then
 		local values, nextOffset = readNumbers(state, 6)
@@ -957,83 +943,72 @@ local function decode(shape, policyData, state)
 		local value = protectedMake(makeFont, family, weight, style)
 		if typeof(value) ~= kind or value.Family ~= family or validPolicyItem(policyData.FontWeight, value.Weight) ~= weight
 			or validPolicyItem(policyData.FontStyle, value.Style) ~= style then return false end
-		state.offset = offset + 9
+		state.offset = offset + fixedBytes
 		return true, value
 	elseif kind == "PathWaypoint" then
-		if not hasBytes(state, 30) then return false end
-		local values, baseOffset = readNumbers(state, 3)
-		if values == nil then return false end
-		local x, y, z = positiveZero(values[1]), positiveZero(values[2]), positiveZero(values[3])
-		local actionValue = buffer.readi32(state.value, offset + 24)
+		if not hasBytes(state, PATH_WAYPOINT_HEADER_BYTES) then return false end
 		local labelLength = buffer.readu16(state.value, offset + 28)
-		local action = enumValuePolicy(policyData.PathWaypointAction, actionValue)
-		if not vector3WithinOrigin(shape, x, y, z) or action == nil or labelLength > shape.maximumLabelBytes
-			or not hasBytes({ offset = baseOffset + 6, length = state.length }, labelLength) then return false end
-		local label = buffer.readstring(state.value, baseOffset + 6, labelLength)
+		if labelLength > shape.maximumLabelBytes
+			or not hasBytes(state, PATH_WAYPOINT_HEADER_BYTES + labelLength) then return false end
+		local action = enumValuePolicy(policyData.PathWaypointAction, buffer.readi32(state.value, offset + 24))
+		if action == nil then return false end
+		local x = positiveZero(buffer.readf64(state.value, offset))
+		local y = positiveZero(buffer.readf64(state.value, offset + 8))
+		local z = positiveZero(buffer.readf64(state.value, offset + 16))
+		if not vector3WithinOrigin(shape, x, y, z) then return false end
+		local label = buffer.readstring(state.value, offset + PATH_WAYPOINT_HEADER_BYTES, labelLength)
 		local position = protectedMake(makeVector3, x, y, z)
 		if not exactVector3(position, x, y, z) then return false end
 		local value = protectedMake(makePathWaypoint, position, action, label)
 		if typeof(value) ~= kind or not exactVector3(value.Position, x, y, z)
 			or validPolicyItem(policyData.PathWaypointAction, value.Action) ~= action or value.Label ~= label then return false end
-		state.offset = baseOffset + 6 + labelLength
+		state.offset = offset + PATH_WAYPOINT_HEADER_BYTES + labelLength
 		return true, value
 	end
 	return false
 end
 
-local function write(shape, policyData, value, output: buffer, offset: number): number
-	local kind: string = shape.type
+local function write(kind: string, fixedBytes, policyData, value, output: buffer, offset: number): number
 	if kind == "robloxEnum" then
 		buffer.writei32(output, offset, value.Value)
-		return offset + 4
 	elseif kind == "UDim" then
 		buffer.writef64(output, offset, value.Scale)
 		buffer.writei32(output, offset + 8, value.Offset)
-		return offset + 12
 	elseif kind == "UDim2" then
 		buffer.writef64(output, offset, value.X.Scale)
 		buffer.writei32(output, offset + 8, value.X.Offset)
 		buffer.writef64(output, offset + 12, value.Y.Scale)
 		buffer.writei32(output, offset + 20, value.Y.Offset)
-		return offset + 24
 	elseif kind == "NumberRange" then
 		buffer.writef64(output, offset, value.Min)
 		buffer.writef64(output, offset + 8, value.Max)
-		return offset + 16
 	elseif kind == "Rect" then
 		buffer.writef64(output, offset, value.Min.X)
 		buffer.writef64(output, offset + 8, value.Min.Y)
 		buffer.writef64(output, offset + 16, value.Max.X)
 		buffer.writef64(output, offset + 24, value.Max.Y)
-		return offset + 32
 	elseif kind == "BrickColor" then
 		buffer.writeu16(output, offset, value.Number)
-		return offset + 2
 	elseif kind == "Vector2int16" then
 		buffer.writei16(output, offset, value.X)
 		buffer.writei16(output, offset + 2, value.Y)
-		return offset + 4
 	elseif kind == "Vector3int16" then
 		buffer.writei16(output, offset, value.X)
 		buffer.writei16(output, offset + 2, value.Y)
 		buffer.writei16(output, offset + 4, value.Z)
-		return offset + 6
 	elseif kind == "Color3RGB8" then
 		buffer.writeu8(output, offset, color3RGB8Byte(value.R))
 		buffer.writeu8(output, offset + 1, color3RGB8Byte(value.G))
 		buffer.writeu8(output, offset + 2, color3RGB8Byte(value.B))
-		return offset + 3
 	elseif kind == "NumberSequenceKeypoint" then
 		buffer.writef64(output, offset, value.Time)
 		buffer.writef64(output, offset + 8, value.Value)
 		buffer.writef64(output, offset + 16, value.Envelope)
-		return offset + 24
 	elseif kind == "ColorSequenceKeypoint" then
 		buffer.writef64(output, offset, value.Time)
 		buffer.writef64(output, offset + 8, value.Value.R)
 		buffer.writef64(output, offset + 16, value.Value.G)
 		buffer.writef64(output, offset + 24, value.Value.B)
-		return offset + 32
 	elseif kind == "NumberSequence" or kind == "ColorSequence" then
 		local points = value.Keypoints
 		local count = #points
@@ -1044,13 +1019,13 @@ local function write(shape, policyData, value, output: buffer, offset: number): 
 				buffer.writef64(output, offset, point.Time)
 				buffer.writef64(output, offset + 8, point.Value)
 				buffer.writef64(output, offset + 16, point.Envelope)
-				offset += 24
+				offset += FIXED_BYTES.NumberSequenceKeypoint
 			else
 				buffer.writef64(output, offset, point.Time)
 				buffer.writef64(output, offset + 8, point.Value.R)
 				buffer.writef64(output, offset + 16, point.Value.G)
 				buffer.writef64(output, offset + 24, point.Value.B)
-				offset += 32
+				offset += FIXED_BYTES.ColorSequenceKeypoint
 			end
 		end
 		return offset
@@ -1061,10 +1036,8 @@ local function write(shape, policyData, value, output: buffer, offset: number): 
 		buffer.writeu8(output, offset + 20, if value.Reverses then 1 else 0)
 		buffer.writei32(output, offset + 21, value.EasingStyle.Value)
 		buffer.writei32(output, offset + 25, value.EasingDirection.Value)
-		return offset + 29
 	elseif kind == "DateTime" then
 		buffer.writef64(output, offset, value.UnixTimestampMillis)
-		return offset + 8
 	elseif kind == "Ray" then
 		buffer.writef64(output, offset, value.Origin.X)
 		buffer.writef64(output, offset + 8, value.Origin.Y)
@@ -1072,13 +1045,10 @@ local function write(shape, policyData, value, output: buffer, offset: number): 
 		buffer.writef64(output, offset + 24, value.Direction.X)
 		buffer.writef64(output, offset + 32, value.Direction.Y)
 		buffer.writef64(output, offset + 40, value.Direction.Z)
-		return offset + 48
 	elseif kind == "Axes" then
 		buffer.writeu8(output, offset, maskFromFlags(value, AXIS_NAMES) :: number)
-		return offset + 1
 	elseif kind == "Faces" then
 		buffer.writeu8(output, offset, maskFromFlags(value, FACE_NAMES) :: number)
-		return offset + 1
 	elseif kind == "Region3" then
 		local center, size = value.CFrame.Position, value.Size
 		buffer.writef64(output, offset, center.X)
@@ -1087,7 +1057,6 @@ local function write(shape, policyData, value, output: buffer, offset: number): 
 		buffer.writef64(output, offset + 24, size.X)
 		buffer.writef64(output, offset + 32, size.Y)
 		buffer.writef64(output, offset + 40, size.Z)
-		return offset + 48
 	elseif kind == "Region3int16" then
 		buffer.writei16(output, offset, value.Min.X)
 		buffer.writei16(output, offset + 2, value.Min.Y)
@@ -1095,7 +1064,6 @@ local function write(shape, policyData, value, output: buffer, offset: number): 
 		buffer.writei16(output, offset + 6, value.Max.X)
 		buffer.writei16(output, offset + 8, value.Max.Y)
 		buffer.writei16(output, offset + 10, value.Max.Z)
-		return offset + 12
 	elseif kind == "PhysicalProperties" then
 		buffer.writef64(output, offset, value.Density)
 		buffer.writef64(output, offset + 8, value.Friction)
@@ -1103,28 +1071,27 @@ local function write(shape, policyData, value, output: buffer, offset: number): 
 		buffer.writef64(output, offset + 24, value.FrictionWeight)
 		buffer.writef64(output, offset + 32, value.ElasticityWeight)
 		buffer.writef64(output, offset + 40, value.AcousticAbsorption)
-		return offset + 48
 	elseif kind == "Font" then
 		buffer.writeu8(output, offset, policyData.familyOrdinals[value.Family] - 1)
 		buffer.writei32(output, offset + 1, value.Weight.Value)
 		buffer.writei32(output, offset + 5, value.Style.Value)
-		return offset + 9
 	elseif kind == "PathWaypoint" then
 		buffer.writef64(output, offset, value.Position.X)
 		buffer.writef64(output, offset + 8, value.Position.Y)
 		buffer.writef64(output, offset + 16, value.Position.Z)
 		buffer.writei32(output, offset + 24, value.Action.Value)
 		buffer.writeu16(output, offset + 28, #value.Label)
-		buffer.writestring(output, offset + 30, value.Label, #value.Label)
-		return offset + 30 + #value.Label
+		buffer.writestring(output, offset + PATH_WAYPOINT_HEADER_BYTES, value.Label, #value.Label)
+		return offset + PATH_WAYPOINT_HEADER_BYTES + #value.Label
 	end
-	return offset
+	return offset + fixedBytes
 end
 
 local function compile(shape)
 	if type(shape) ~= "table" or shape.native ~= true or type(shape.type) ~= "string" then return nil end
 	local kind: string = shape.type
-	if FIXED_BYTES[kind] == nil and kind ~= "NumberSequence" and kind ~= "ColorSequence" and kind ~= "PathWaypoint" then
+	local fixedBytes = FIXED_BYTES[kind]
+	if fixedBytes == nil and kind ~= "NumberSequence" and kind ~= "ColorSequence" and kind ~= "PathWaypoint" then
 		return nil
 	end
 	local policyData
@@ -1151,9 +1118,9 @@ local function compile(shape)
 	end
 	if policyData == nil then return nil end
 	local operations = {
-		normalize = function(value) return normalize(shape, policyData, value) end,
-		read = function(state) return decode(shape, policyData, state) end,
-		write = function(value, output, offset) return write(shape, policyData, value, output, offset) end,
+		normalize = function(value) return normalize(kind, fixedBytes, shape, policyData, value) end,
+		read = function(state) return decode(kind, fixedBytes, shape, policyData, state) end,
+		write = function(value, output, offset) return write(kind, fixedBytes, policyData, value, output, offset) end,
 	}
 	return table.freeze(operations)
 end

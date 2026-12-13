@@ -26,7 +26,10 @@ local original = fs.readFile(source)
 local model = roblox.deserializePlace(original)
 local replicated = model:GetService("ReplicatedStorage")
 local benchmark = replicated.RelayBenchmark
+local transportProbe = benchmark.Quick:GetAttribute("TransportProbe")
 if overrideCase then
+	assert(transportProbe == nil or overrideCase == "state-burst-c2s",
+		"a transport probe requires the State burst workload")
 	local coreCases = Model.coreCases(benchmark.Quick.QuickCoreCases.Value)
 	if #coreCases > 0 then
 		assert(table.find(coreCases, overrideCase) ~= nil,
@@ -74,10 +77,13 @@ local execution = if solo then 'ExecutePlayModeAsync("RelayQuickArchive")'
 	else 'ExecuteMultiplayerTestAsync(1, "RelayQuickArchive")'
 local placed = roblox.serializePlace(model, true)
 output("launch.rbxlx", placed)
+-- On cold RunScript startup, Solo Play can return nil before the client starts.
+-- The settling time is in the edit process, outside all benchmark windows.
 output("launch.luau", string.format([[
+%s
 local result = game:GetService("StudioTestService"):%s
 print(%q .. " FINISH " .. tostring(result) .. " " .. version())
-]], execution, marker))
+]], if solo then "task.wait(8)" else "", execution, marker))
 output("inputs.json", json({ mode=mode, sourcePlace=source, sourceSha256=serde.hash("sha256", original),
 	launchSha256=serde.hash("sha256", placed), studioPath=studio, overrideCase=overrideCase, marker=marker }))
 
@@ -155,6 +161,7 @@ assert(raw ~= nil, frameError or mode .. " emitted no Quick result")
 output("quick-result.json", raw)
 local result = serde.decode("json", raw)
 local rowCount = if result.ok == true and type(result.result) == "table" then #result.result else 0
+local captureQuality = Frames.captureQuality(if result.ok == true then result.result else nil, solo, transportProbe)
 local successful = sawServerLog and not sessionInvalidated and finish == "QuickArchiveComplete"
 	and result.studio == studioVersion and rowCount > 0
 if successful then
@@ -168,6 +175,7 @@ if successful then
 	end
 end
 output("receipt.json", json({ sha256=serde.hash("sha256", raw), bytes=#raw, studioVersion=result.studio,
-	finish=finish, sessionInvalidated=sessionInvalidated, diagnosticOnly=true, successful=successful, rowCount=rowCount }))
+	finish=finish, sessionInvalidated=sessionInvalidated, diagnosticOnly=true, successful=successful,
+	deliverySuccessful=successful, captureQuality=captureQuality, rowCount=rowCount }))
 assert(successful, if result.ok == true then "incomplete Quick archive receipt" else tostring(result.result))
 print("PASS archived Quick diagnostic: " .. directory)

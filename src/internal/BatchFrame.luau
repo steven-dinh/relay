@@ -1,17 +1,18 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
 local FORMAT_VERSION = 2
 local REFERENCE_FORMAT_VERSION = 5
 local CODEC_VERSION = 1
 local REFERENCE_CODEC_VERSION = 4
 local MINIMUM_FRAME_BYTES = 8
-local MAXIMUM_FRAME_BYTES = 8_192
-local MAXIMUM_RECORDS = 32
-local MAXIMUM_REFERENCES = 16
-local REFERENCE_BYTES = 8
+local MAXIMUM_FRAME_BYTES = Limits.RELIABLE_BYTES
+local MAXIMUM_RECORDS = Limits.MAXIMUM_BATCH_RECORDS
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
 local MAXIMUM_BODY_BYTES = MAXIMUM_FRAME_BYTES - 5
 local InstanceRefs = require(if script then script.Parent.InstanceRefs else "./InstanceRefs")
 local validSidecars = InstanceRefs.validSidecars
 
-local function snapshotEncode(event, ...)
+local function snapshotEncode(event: { hasReferences: boolean?, encode: (...any) -> (boolean?, buffer?, ...Instance) }, ...)
 	if event.hasReferences == false then
 		local valid, body = event.encode(...)
 		if valid ~= true or typeof(body) ~= "buffer" then return nil end
@@ -252,21 +253,12 @@ local function denseLength(values)
 	return count
 end
 
-local function recordParts(record)
-	if typeof(record) == "buffer" then return record, nil, 0 end
+local function recordParts(record: unknown)
+	if typeof(record) == "buffer" then return record end
 	if type(record) ~= "table" or getmetatable(record) ~= nil then return nil end
-	local body, sidecars = rawget(record, "body"), rawget(record, "references")
+	local body = rawget(record, "body")
 	if typeof(body) ~= "buffer" then return nil end
-	local format = if buffer.len(body) >= 1 then buffer.readu8(body, 0) else nil
-	if format == CODEC_VERSION then
-		if sidecars ~= nil and not validSidecars(sidecars, 0) then return nil end
-		return body, nil, 0
-	elseif format == REFERENCE_CODEC_VERSION then
-		local count = if buffer.len(body) >= 4 then buffer.readu8(body, 3) else nil
-		if count == nil or not validSidecars(sidecars, count) then return nil end
-		return body, sidecars, count
-	end
-	return nil
+	return body, rawget(record, "references")
 end
 
 local function wrap(kind, records, limit)
@@ -275,16 +267,22 @@ local function wrap(kind, records, limit)
 	if count == nil then return nil end
 	local frameBytes, totalReferences, hasReferenceFormat = 3, 0, false
 	for index = 1, count do
-		local body, _, referenceCount = recordParts(records[index])
+		local body, sidecars = recordParts(records[index])
 		if body == nil then return nil end
 		local bodyBytes = buffer.len(body)
+		if bodyBytes < 3 or bodyBytes > MAXIMUM_BODY_BYTES or buffer.readu16(body, 1) == 0 then return nil end
 		local format = buffer.readu8(body, 0)
-		if (format ~= CODEC_VERSION and format ~= REFERENCE_CODEC_VERSION)
-			or bodyBytes < (if format == REFERENCE_CODEC_VERSION then 4 else 3)
-			or bodyBytes > MAXIMUM_BODY_BYTES or buffer.readu16(body, 1) == 0 then return nil end
+		local referenceCount = 0
+		if format == REFERENCE_CODEC_VERSION then
+			if bodyBytes < 4 then return nil end
+			referenceCount = buffer.readu8(body, 3)
+			hasReferenceFormat = true
+		elseif format ~= CODEC_VERSION then
+			return nil
+		end
+		if not validSidecars(sidecars, referenceCount) then return nil end
 		totalReferences += referenceCount
 		if totalReferences > MAXIMUM_REFERENCES then return nil end
-		if format == REFERENCE_CODEC_VERSION then hasReferenceFormat = true end
 		frameBytes += 2 + bodyBytes
 	end
 	if hasReferenceFormat then frameBytes += 1 end
@@ -299,11 +297,12 @@ local function wrap(kind, records, limit)
 	local offset = if hasReferenceFormat then 4 else 3
 	local referenceIndex = 1
 	for index = 1, count do
-		local body, sidecars, referenceCount = recordParts(records[index])
+		local body, sidecars = recordParts(records[index])
 		local bodyBytes = buffer.len(body)
 		buffer.writeu16(packet, offset, bodyBytes)
 		buffer.copy(packet, offset + 2, body, 0, bodyBytes)
 		offset += 2 + bodyBytes
+		local referenceCount = if sidecars == nil then 0 else sidecars.n
 		for sidecarIndex = 1, referenceCount do
 			flatReferences[referenceIndex] = sidecars[sidecarIndex]
 			referenceIndex += 1
@@ -313,15 +312,17 @@ local function wrap(kind, records, limit)
 	return packet
 end
 
--- The sealed FIFO owns all 32 bodies and tracks their combined frame size at enqueue.
-local function wrapFullPlainFifo(records, frameBytes)
-	if not isInteger(frameBytes) or frameBytes < MINIMUM_FRAME_BYTES or frameBytes > MAXIMUM_FRAME_BYTES then return nil end
+-- Only sealed FIFO channels own a dense list of bodies and its exact enqueue-time size.
+local function wrapPlainFifo(records: { unknown }, frameBytes, limit)
+	local count = #records
+	if not validCount(count) or not validLimit(limit) or not isInteger(frameBytes)
+		or frameBytes < 3 + 5 * count or frameBytes > limit then return nil end
 	local packet = buffer.create(frameBytes)
 	buffer.writeu8(packet, 0, FORMAT_VERSION)
 	buffer.writeu8(packet, 1, 1)
-	buffer.writeu8(packet, 2, MAXIMUM_RECORDS)
+	buffer.writeu8(packet, 2, count)
 	local offset = 3
-	for index = 1, MAXIMUM_RECORDS do
+	for index = 1, count do
 		local body = records[index]
 		if typeof(body) ~= "buffer" then return nil end
 		local length = buffer.len(body)
@@ -335,4 +336,4 @@ local function wrapFullPlainFifo(records, frameBytes)
 	return packet
 end
 
-return table.freeze({ header = parseHeader, open = open, scan = scan, readBody = readBody, wrap = wrap, wrapFullPlainFifo = wrapFullPlainFifo, snapshotEncode = snapshotEncode })
+return table.freeze({ header = parseHeader, open = open, scan = scan, readBody = readBody, wrap = wrap, wrapPlainFifo = wrapPlainFifo, snapshotEncode = snapshotEncode })

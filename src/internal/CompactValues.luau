@@ -1,3 +1,4 @@
+local numberToken = require(if script then script.Parent.Descriptor else "./Descriptor").numberToken
 local Quantized = require(if script then script.Parent.Quantized else "./Quantized")
 
 local ROTATION_ERROR = 0.002
@@ -44,8 +45,8 @@ local function nativeAllowance(scalar)
 end
 
 local function scalarDescriptor(kind, scalar)
-	return kind .. "," .. Quantized.numberToken(scalar.minimum) .. "," .. Quantized.numberToken(scalar.maximum)
-		.. "," .. Quantized.numberToken(scalar.step) .. "," .. tostring(scalar.maximumIndex) .. "," .. tostring(scalar.width)
+	return kind .. "," .. numberToken(scalar.minimum) .. "," .. numberToken(scalar.maximum)
+		.. "," .. numberToken(scalar.step) .. "," .. tostring(scalar.maximumIndex) .. "," .. tostring(scalar.width)
 end
 
 local function schema(source)
@@ -95,8 +96,8 @@ local function schema(source)
 			maximumDepth = 0,
 			maximumElements = 1,
 			descriptorToken = (if scalar.width <= 2 then "CF1," else "CF2,")
-				.. Quantized.numberToken(scalar.minimum) .. "," .. Quantized.numberToken(scalar.maximum)
-				.. "," .. Quantized.numberToken(scalar.step) .. "," .. tostring(scalar.maximumIndex) .. ","
+				.. numberToken(scalar.minimum) .. "," .. numberToken(scalar.maximum)
+				.. "," .. numberToken(scalar.step) .. "," .. tostring(scalar.maximumIndex) .. ","
 				.. tostring(scalar.width) .. ",XYZu16",
 		}
 	end
@@ -282,8 +283,8 @@ local function compile(shape, mode)
 			if not valid then return nil end
 			original[index], selected[index] = coordinate, canonical
 		end
-		local angleOk, rx, ry, rz = pcall(function() return value:ToEulerAnglesXYZ() end)
-		if not angleOk then return nil end
+		local eulerOk, rx, ry, rz = pcall(function() return value:ToEulerAnglesXYZ() end)
+		if not eulerOk then return nil end
 		local codeX, codeY, codeZ = angleCode(rx), angleCode(ry), angleCode(rz)
 		if codeX == nil or codeY == nil or codeZ == nil then return nil end
 		local candidate, rebuilt = frameFromSelection(selected[1], selected[2], selected[3], codeX, codeY, codeZ)

@@ -37,9 +37,11 @@ function event(frame, { size = 100, stage = 0, subtype = 31, packetId, type = 3 
     if (packetId !== undefined) append(frame, 127, BigInt(packetId), 0);
 }
 function scoped(frame, fields, timer = 1) {
-    append(frame, 1, frame.framestart + 0.1, timer);
+    const priorTimes = frame.ts[0].filter(value => typeof value === 'number');
+    const start = (priorTimes.at(-1) ?? frame.framestart) + 0.1;
+    append(frame, 1, start, timer);
     event(frame, fields);
-    append(frame, 0, frame.framestart + 0.2, timer);
+    append(frame, 0, start + 0.1, timer);
 }
 function run(frames, options = {}) { globalThis.Frames = frames; return normalizeNetwork({ expectedMarker: 'expected', ...options }); }
 
@@ -111,6 +113,69 @@ assert.equal(openResult.accounting.viewerTotals.Rx.bytes, 0);
 assert.equal(openResult.accounting.qualifiedObservedTotals, null);
 assert.equal(openResult.markerExecutions[0].closed, false);
 
+const mismatchedMarkerExit = frame();
+append(mismatchedMarkerExit, 1, 10.2, 0);
+append(mismatchedMarkerExit, 0, 10.3, 1);
+const mismatchedMarker = run([mismatchedMarkerExit]).markerExecutions[0];
+assert.equal(mismatchedMarker.closed, false);
+assert.equal(mismatchedMarker.timerMatched, false);
+assert.equal(mismatchedMarker.intervalVerified, false);
+assert.equal(mismatchedMarker.invalidReason, 'exit-timer-mismatch');
+assert.equal(mismatchedMarker.endMilliseconds, 10.3, 'invalid exit timestamp must remain available');
+assert.equal(mismatchedMarker.exitEntry, 1, 'invalid exit position must remain available');
+
+const reversedMarkerExit = frame();
+append(reversedMarkerExit, 1, 10.3, 0);
+append(reversedMarkerExit, 0, 10.2, 0);
+const reversedMarker = run([reversedMarkerExit]).markerExecutions[0];
+assert.equal(reversedMarker.closed, false);
+assert.equal(reversedMarker.timerMatched, true);
+assert.equal(reversedMarker.intervalVerified, false);
+assert.equal(reversedMarker.invalidReason, 'reversed-interval');
+
+const mismatchedNestedExit = frame();
+append(mismatchedNestedExit, 1, 10.1, 0);
+append(mismatchedNestedExit, 1, 10.2, 1);
+append(mismatchedNestedExit, 0, 10.3, 2);
+append(mismatchedNestedExit, 0, 10.4, 0);
+const nestedMismatchMarker = run([mismatchedNestedExit]).markerExecutions[0];
+assert.equal(nestedMismatchMarker.closed, false);
+assert.equal(nestedMismatchMarker.timerMatched, true);
+assert.equal(nestedMismatchMarker.invalidReason, 'nested-scope-mismatch');
+assert.equal(nestedMismatchMarker.endMilliseconds, 10.4, 'outer attempted exit must remain available');
+
+const regressedNestedExit = frame();
+append(regressedNestedExit, 1, 10.1, 0);
+append(regressedNestedExit, 1, 10.3, 1);
+append(regressedNestedExit, 0, 10.2, 1);
+append(regressedNestedExit, 0, 10.4, 0);
+const regressedNestedExitMarker = run([regressedNestedExit]).markerExecutions[0];
+assert.equal(regressedNestedExitMarker.closed, false);
+assert.equal(regressedNestedExitMarker.invalidReason, 'nonmonotonic-scope-timestamps');
+assert.equal(regressedNestedExitMarker.endMilliseconds, 10.4);
+
+const childStartsBeforeOuter = frame();
+append(childStartsBeforeOuter, 1, 10.1, 0);
+append(childStartsBeforeOuter, 1, 10.0, 1);
+append(childStartsBeforeOuter, 0, 10.2, 1);
+append(childStartsBeforeOuter, 0, 10.4, 0);
+const earlyChildMarker = run([childStartsBeforeOuter]).markerExecutions[0];
+assert.equal(earlyChildMarker.closed, false);
+assert.equal(earlyChildMarker.invalidReason, 'nonmonotonic-scope-timestamps');
+
+const markerStartsAfterTimestampReset = frame();
+append(markerStartsAfterTimestampReset, 1, 10.3, 1);
+append(markerStartsAfterTimestampReset, 0, 10.4, 1);
+append(markerStartsAfterTimestampReset, 1, 10.2, 0);
+append(markerStartsAfterTimestampReset, 0, 10.5, 0);
+append(markerStartsAfterTimestampReset, 1, 10.6, 0);
+append(markerStartsAfterTimestampReset, 0, 10.7, 0);
+const resetMarkers = run([markerStartsAfterTimestampReset]).markerExecutions;
+const resetMarker = resetMarkers[0];
+assert.equal(resetMarker.closed, false);
+assert.equal(resetMarker.invalidReason, 'nonmonotonic-scope-timestamps');
+assert.equal(resetMarkers[1].closed, true, 'later monotonic scope must use the new baseline');
+
 assert.throws(() => run([mixed], { maxRawEntries: 2 }), /raw entry limit/);
 assert.throws(() => run([mixed], { maxRecords: 1 }), /record limit/);
 const truncated = frame(); append(truncated, EventBaseId + 3, 1n << 58n);
@@ -128,8 +193,42 @@ for (let timer = 0; timer < TimerInfo.length; timer++) {
 const ordinals = run([ordinalFrame]);
 assert.deepEqual(ordinals.markerDescriptors.map(descriptor => descriptor.ordinal), [1, 64]);
 assert.deepEqual(ordinals.markerExecutions.map(execution => execution.timerIndex), [0, 1]);
+
+const stageRoot = 'RelayQuickCPU/known/1';
+const probeStages = ['sh', 'ct', 'dv', 'ln', 'ci', 'em'];
+const unrelatedStages = [`${stageRoot}/sv`, `${stageRoot}/rv`, `${stageRoot}/dv::UiIdle_01`, `${stageRoot}/dv-extra`, `::::${stageRoot}/dv`];
+globalThis.TimerInfo = [...probeStages.map((suffix, index) => `${index === 0 ? '::' : ''}${stageRoot}/${suffix}`), ...unrelatedStages]
+    .map((name, id) => ({ id, name }));
+const stageFrame = frame();
+let stageTime = 10.0;
+append(stageFrame, 1, stageTime, 0);
+append(stageFrame, 1, stageTime += 0.1, 1);
+for (let timer = 2; timer < 6; timer++) {
+    append(stageFrame, 1, stageTime += 0.1, timer);
+    append(stageFrame, 0, stageTime += 0.1, timer);
+}
+append(stageFrame, 0, stageTime += 0.1, 1);
+append(stageFrame, 0, stageTime += 0.1, 0);
+for (let timer = 6; timer < TimerInfo.length; timer++) {
+    append(stageFrame, 1, stageTime += 0.1, timer);
+    append(stageFrame, 0, stageTime += 0.1, timer);
+}
+const selectedMarkerNames = probeStages.map(suffix => `${stageRoot}/${suffix}`);
+const selectedStages = run([stageFrame], { expectedMarker: undefined, expectedMarkers: selectedMarkerNames });
+assert.deepEqual(selectedStages.markerDescriptors.map(descriptor => descriptor.name),
+    probeStages.map((suffix, index) => `${index === 0 ? '::' : ''}${stageRoot}/${suffix}`));
+assert.deepEqual(selectedStages.markerExecutions.map(execution => execution.name),
+    selectedMarkerNames);
+assert.deepEqual(selectedStages.availability.expectedMarkers, selectedMarkerNames);
+assert.ok(selectedStages.markerExecutions.every(execution => execution.closed));
+const [handoff, check, ...children] = selectedStages.markerExecutions;
+assert.ok(handoff.startMilliseconds < check.startMilliseconds && handoff.endMilliseconds > check.endMilliseconds);
+assert.ok(children.every(execution => check.startMilliseconds < execution.startMilliseconds
+    && execution.endMilliseconds < check.endMilliseconds), 'probe markers must retain their enclosing send scopes');
+assert.throws(() => run([stageFrame], { expectedMarkers: [`${stageRoot}/sv`, `${stageRoot}/sv`] }), /duplicate expected marker/);
+assert.throws(() => run([stageFrame], { expectedMarker: undefined, expectedMarkers: ['::'] }), /empty expected marker/);
 globalThis.TimerInfo = originalTimers;
-console.log('PASS: synthetic normalization, stage accounting, repeated links, wide IDs, markers, unknowns, and bounds');
+console.log('PASS: synthetic normalization, marker pairing, exact stage selection, stage accounting, repeated links, wide IDs, unknowns, and bounds');
 
 // Optional positive adapter oracle: pinned viewer JS in the reviewed browser Worker.
 // This uses synthetic packed network words, not the vendor binary decoder.

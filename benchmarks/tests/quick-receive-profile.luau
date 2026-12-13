@@ -3,6 +3,7 @@ local luau = require("@lune/luau")
 local process = require("@lune/process")
 local serde = require("@lune/serde")
 local Instrumentation = require("../quick/ReceiveInstrumentation")
+local ProfileSource = require("../quick/ProfileSource")
 local Model = require("../quick/Model")
 
 for _, id in { "tiny-steady-c2s", "state-steady-c2s", "state-burst-c2s", "state-broadcast-s2c", "state-broadcast-burst-s2c", "schema-composite-c2s" } do
@@ -45,7 +46,7 @@ local pinnedSdkMock = "pinned LibMP SDK fixture"
 local function libmpBuild(arguments, caseId, sdkSource, stopAtSnapshot)
 	local config = table.clone(require("../quick/Config"))
 	config.caseId = caseId
-	local writes, snapshots, emittedFiles = 0, 0, {}
+	local writes, snapshots, emittedFiles, copiedProbe, configuredProbe = 0, 0, {}, nil, nil
 	local inputs = {
 		["@lune/fs"] = {
 			isFile = function(path) return path == "benchmarks/quick/quick.project.json" end,
@@ -67,15 +68,18 @@ local function libmpBuild(arguments, caseId, sdkSource, stopAtSnapshot)
 		["@lune/serde"] = serde,
 		["../host/ExternalAdapterCatalog"] = {},
 		["./ReceiveInstrumentation"] = {
-			copyProfileSources = function()
+			copyProfileSources = function(_, _, _, transportProbe)
 				snapshots += 1
+				copiedProbe = transportProbe
 				if stopAtSnapshot ~= false then error("profile snapshot reached", 0) end
-				return {}
+				return {}, { relay = "selected callback" }
 			end,
-			configureProfileProject = function(project) return project end,
+			configureProfileProject = function(project, _, transportProbe)
+				configuredProbe = transportProbe
+				return Instrumentation.configureProfileProject(project, { "relay-reliable" }, transportProbe)
+			end,
 			assertProfileMappings = function() end,
 			artifact = function() return { sha256 = "mock", size = 0 } end,
-			exactBindings = function() return {} end,
 		},
 		["./Config"] = config,
 		["./Model"] = Model,
@@ -88,7 +92,7 @@ local function libmpBuild(arguments, caseId, sdkSource, stopAtSnapshot)
 	local ok, reason = pcall(luau.load(fs.readFile("benchmarks/quick/build.luau"), { environment = {
 		require = function(path) return assert(inputs[path], "unexpected build dependency: " .. path) end,
 	} }))
-	return ok, reason, writes, snapshots, emittedFiles
+	return ok, reason, writes, snapshots, emittedFiles, copiedProbe, configuredProbe
 end
 
 local noProfileOk, noProfileReason, noProfileWrites, noProfileSnapshots = libmpBuild(
@@ -118,6 +122,34 @@ assert(not acceptedOk and acceptedWrites == 1 and acceptedSnapshots == 1
 	and string.find(tostring(acceptedReason), "profile snapshot reached", 1, true),
 	"the pinned SDK must pass validation and reach the existing snapshot builder")
 
+local noSdkProbeOk, noSdkProbeReason, noSdkProbeWrites, noSdkProbeSnapshots = libmpBuild(
+	{ "--profile-receive", "--transport-probe", "descriptor", "--adapters", "relay-reliable" },
+	"state-burst-c2s", pinnedSdkMock)
+assert(not noSdkProbeOk and noSdkProbeWrites == 0 and noSdkProbeSnapshots == 0
+	and string.find(tostring(noSdkProbeReason), "--transport-probe requires --profile-receive --libmp", 1, true),
+	"transport probes must require pinned LibMP profiling")
+
+local invalidProbeOk, invalidProbeReason, invalidProbeWrites, invalidProbeSnapshots = libmpBuild(
+	{ "--profile-receive", "--libmp", "pinned-sdk-mock.luau", "--transport-probe", "other" },
+	"state-burst-c2s", pinnedSdkMock)
+assert(not invalidProbeOk and invalidProbeWrites == 0 and invalidProbeSnapshots == 0
+	and string.find(tostring(invalidProbeReason), "--transport-probe must be", 1, true),
+	"unknown transport probe names must reject before snapshot creation")
+
+local wrongWorkloadOk, wrongWorkloadReason, wrongWorkloadWrites, wrongWorkloadSnapshots = libmpBuild(
+	{ "--profile-receive", "--libmp", "pinned-sdk-mock.luau", "--transport-probe", "descriptor",
+		"--adapters", "relay-reliable" }, "state-steady-c2s", pinnedSdkMock)
+assert(not wrongWorkloadOk and wrongWorkloadWrites == 0 and wrongWorkloadSnapshots == 0
+	and string.find(tostring(wrongWorkloadReason), "--transport-probe requires the state-burst-c2s workload", 1, true),
+	"transport probes must be limited to the State burst")
+
+local wrongAdapterOk, wrongAdapterReason, wrongAdapterWrites, wrongAdapterSnapshots = libmpBuild(
+	{ "--profile-receive", "--libmp", "pinned-sdk-mock.luau", "--transport-probe", "descriptor",
+		"--adapters", "native-reliable,relay-reliable" }, "state-burst-c2s", pinnedSdkMock)
+assert(not wrongAdapterOk and wrongAdapterWrites == 0 and wrongAdapterSnapshots == 0
+	and string.find(tostring(wrongAdapterReason), "--transport-probe requires exactly one relay-reliable adapter", 1, true),
+	"transport probes must select only Relay")
+
 local emittedOk, emittedReason, emittedWrites, emittedSnapshots, emittedFiles = libmpBuild(
 	{ "--profile-receive", "--libmp", "pinned-sdk-mock.luau", "--adapters", "relay-reliable" },
 	"state-burst-c2s", pinnedSdkMock, false)
@@ -128,6 +160,21 @@ end
 assert(emittedOk and emittedWrites >= 3 and emittedSnapshots == 1 and emittedProject ~= nil
 	and emittedProject.tree.ReplicatedStorage.RelayBenchmark.Quick.ProfileCpu["$properties"].Value == true,
 	"the emitted LibMP project must opt in to CPU capture: " .. tostring(emittedReason))
+
+local probeOk, probeReason, _, probeSnapshots, probeFiles, copiedProbe, configuredProbe = libmpBuild(
+	{ "--profile-receive", "--libmp", "pinned-sdk-mock.luau", "--transport-probe", "descriptor" },
+	"state-burst-c2s", pinnedSdkMock, false)
+local probeManifest, probeProject
+for path, body in probeFiles do
+	if string.find(path, "manifest.json", 1, true) then probeManifest = serde.decode("json", body) end
+	if string.find(path, "quick.project.json", 1, true) then probeProject = serde.decode("json", body) end
+end
+assert(probeOk and probeSnapshots == 1 and copiedProbe == "descriptor" and configuredProbe == "descriptor"
+	and probeManifest ~= nil and probeManifest.libmp.transportProbe == "descriptor"
+	and probeManifest.bindings.relay == "selected callback"
+	and probeManifest.adapters[1] == "relay-reliable" and #probeManifest.adapters == 1
+	and probeProject.tree.ReplicatedStorage.RelayBenchmark.Quick["$attributes"].TransportProbe == "descriptor",
+	"a transport probe must select Relay by default and record its isolated project and manifest: " .. tostring(probeReason))
 
 local function recorder(profileValue: boolean, clockStep: number)
 	local now, reads, profileEvents = 0, 0, {}
@@ -175,6 +222,16 @@ local callback = function(first, second, third)
 end
 local wrapped = timing.wrap("native-reliable", callback)
 timing.setCpuMarker("RelayQuickCPU/test/1")
+local transportProbeSuffix = { descriptor = "dv", names = "ln", identity = "ci", empty = "em" }
+for _, probe in { "descriptor", "names", "identity", "empty" } do
+	timing.scope("transport." .. probe, function() return probe end)
+end
+assert(#markerEvents == 8, "each transport probe stage must have a mapped timer name")
+for index, probe in { "descriptor", "names", "identity", "empty" } do
+	assert(markerEvents[index * 2 - 1] == "begin:RelayQuickCPU/test/1/" .. transportProbeSuffix[probe]
+		and markerEvents[index * 2] == "end", "transport probe stage must use its pinned timer suffix")
+end
+table.clear(markerEvents)
 timing.begin("native-reliable", 1)
 local returned = table.pack(wrapped("first", nil, "third"))
 assert(returned.n == 3 and returned[1] == "first" and returned[2] == nil and returned[3] == nil,
@@ -206,10 +263,16 @@ local scoped = table.pack(scopeTiming.scope("send.validate-encode", function(...
 end, "first", nil, "third"))
 assert(scoped.n == 3 and scoped[1] == "first" and scoped[2] == nil and scoped[3] == "third",
 	"CPU scopes must preserve return tuples including trailing values")
-scopeTiming.scope("send.handoff", function() return true end)
+scopeTiming.scope("send.handoff", function()
+	assert(scopeTiming.scope("send.check-transport", function() return true end))
+	local ok, reason = scopeTiming.scope("send.fire-server", pcall, error, "fire failed", 0)
+	assert(not ok and reason == "fire failed", "the existing FireServer pcall must retain its failure result")
+end)
 assert(table.concat(recordedScopeEvents, ",") == table.concat({
 	"begin:RelayQuickCPU/stages/2/sv", "end",
-	"begin:RelayQuickCPU/stages/2/sh", "end",
+	"begin:RelayQuickCPU/stages/2/sh",
+	"begin:RelayQuickCPU/stages/2/ct", "end",
+	"begin:RelayQuickCPU/stages/2/fs", "end", "end",
 }, ","), "stage markers must open and close in call order")
 local beforeScopeError = #recordedScopeEvents
 local scopeRaised, scopeReason = pcall(scopeTiming.scope, "receive.dispatch", function()
@@ -281,35 +344,109 @@ assert(#disabled.finish("native-reliable") == 0 and disabledReads() == 0,
 local relaySource = fs.readFile("src/ClientSession.luau")
 local relayServerSource = fs.readFile("src/ServerSession.luau")
 local nativeSource = fs.readFile("benchmarks/adapters/native-reliable/init.luau")
-local relayGenerated = Instrumentation.instrumentRelaySource(relaySource)
-local relayServerGenerated = Instrumentation.instrumentRelayServerSource(relayServerSource)
-local nativeGenerated = Instrumentation.instrumentNativeSource(nativeSource)
-assert(select(2, string.gsub(relayGenerated, "CallbackTiming%.wrap", "")) == 1
-	and string.find(relayGenerated, [[observe(remote.OnClientEvent, CallbackTiming.wrap("relay-reliable", function(endpointId, ...)
-                receive("Reliable", endpointId, ...)
-            end))]], 1, true) ~= nil,
-	"Relay instrumentation must replace exactly one client binding")
-assert(select(2, string.gsub(relayServerGenerated, "CallbackTiming%.wrap", "")) == 1
-	and string.find(relayServerGenerated, [[remote.OnServerEvent:Connect(CallbackTiming.wrap("relay-reliable", function(player, endpointId, ...)
-                receive("Reliable", player, endpointId, ...)
-            end))]], 1, true) ~= nil,
-	"Relay instrumentation must wrap the complete reliable server callback")
-assert(select(2, string.gsub(nativeGenerated, "CallbackTiming%.wrap", "")) == 2
-	and string.find(nativeGenerated, Instrumentation.exactBindings().native, 1, true) == nil,
-	"native instrumentation must replace exactly one binding on each side")
-assert(string.find(nativeGenerated, 'remote.OnServerEvent:Connect(CallbackTiming.wrap("native-reliable", deliverServer))', 1, true),
-	"native server instrumentation must wrap the actual delivery callback")
+local relayGenerated, relayBinding = Instrumentation.instrumentRelaySource(relaySource)
+local relayServerGenerated, relayServerBinding = Instrumentation.instrumentRelayServerSource(relayServerSource)
+local nativeGenerated, nativeBinding, nativeServerBinding = Instrumentation.instrumentNativeSource(nativeSource)
+for _, copy in { relayGenerated, relayServerGenerated, nativeGenerated } do
+	local count = select(2, string.gsub(copy, "CallbackTiming%.wrap", ""))
+	assert(count == (if copy == nativeGenerated then 2 else 1), "one wrapper per reliable callback")
+end
+local function scopedCall(source, stage)
+	local code = ProfileSource.open(source)
+	local first, label = code.find(`CallbackTiming.scope("{stage}"`)
+	return code.read(first, code.tokens[label - 1].pair)
+end
+
+local function changedClient(selector, replacement)
+	local code = ProfileSource.open(relaySource)
+	local first, last = code.find(selector)
+	code.replace(first, last, replacement)
+	return code.render("")
+end
+
+-- Reformat calls, change a local argument and leave inactive copies of the original binding.
+local reflowed = changedClient("return sendValidated(event, validate(...))",
+	"return sendValidated ( payload, -- validate()\n validate ( ... ) )")
+reflowed = reflowed:gsub("observe%s*%(", "observe (\n")
+local decoys = "--[=[\n" .. relayBinding .. "\n]=]\nlocal ignored = [==[" .. relayBinding .. "]==]\n"
+	.. "local nested = `outer { `" .. relayBinding:gsub("%s+", " ") .. "` }`\n"
+local changed, binding = Instrumentation.instrumentRelaySource(decoys .. reflowed, true)
+assert(string.sub(binding, 1, 9) == "observe (" and string.find(changed, "[==[" .. relayBinding .. "]==]", 1, true) ~= nil,
+	"the manifest must retain the reflowed live binding and leave inactive text alone")
+local send = luau.load("return function(payload, validate, sendValidated, ...) return "
+	.. scopedCall(changed, "send.handoff") .. " end", { environment = { CallbackTiming = scopeTiming } })()
+local function validate(...)
+	assert(select("#", ...) == 2 and select(1, ...) == false and select(2, ...) == nil)
+	return true, false, nil
+end
+table.clear(recordedScopeEvents)
+scopeTiming.setCpuMarker("RelayQuickCPU/args")
+local values = table.pack(send("event", validate, function(...) return ... end, false, nil))
+scopeTiming.setCpuMarker(nil)
+assert(values.n == 4 and values[1] == "event" and values[2] == true and values[3] == false and values[4] == nil
+	and table.concat(recordedScopeEvents, ",") == "begin:RelayQuickCPU/args/sv,end,begin:RelayQuickCPU/args/sh,end",
+	"validation must run before the handoff and pass through the full result tuple")
+assert(not pcall(Instrumentation.instrumentRelaySource, decoys .. changedClient("remote.OnClientEvent", "remote.Changed")),
+	"comments and strings cannot supply a missing callback")
+assert(not pcall(Instrumentation.instrumentRelaySource, relayGenerated), "reject an already instrumented copy")
+local guarded = changedClient(relayBinding, string.sub(relayBinding, 1, -2) .. ", function() return false end)")
+assert(not pcall(Instrumentation.instrumentRelaySource, guarded),
+	"a separate guard argument must never be passed into the callback wrapper")
+assert(not pcall(Instrumentation.instrumentRelaySource, changedClient(", validate(...)", ", skip(...)"), true),
+	"missing CPU stage must fail closed")
+local otherOwner = changedClient("pcall(fire, event, ...)", "pcall(function() return fire(event) end)")
+	:gsub("local function connect%s*%(", "local function other(event, ...) local ok = pcall(fire, event, ...) end\n    local function connect(")
+assert(not pcall(Instrumentation.instrumentRelaySource, otherOwner, true),
+	"a different function cannot supply a missing FireServer stage")
+local memberCall = changedClient("return sendValidated(", "return holder.sendValidated(")
+assert(not pcall(Instrumentation.instrumentRelaySource, memberCall, true), "reject qualified handoff calls")
+local alias = changedClient('remote.Name ~= "Reliable"', "remote.Name ~= expectedName")
+assert(not pcall(Instrumentation.instrumentRelaySource, alias, true, "names"),
+	"a probe helper cannot move a local name out of scope")
+local sibling = changedClient('remote.Name ~= "Reliable"', 'remote.Name ~= "Reliable" or marker == nil')
+local names = Instrumentation.instrumentRelaySource(sibling, true, "names")
+assert(string.find(names, 'remote.Name ~= "Reliable") or marker == nil', 1, true),
+	"the name probe must leave a sibling guard outside its scope")
+
+for _, probe in { "descriptor", "names", "identity", "empty" } do
+	local generated = Instrumentation.instrumentRelaySource(relaySource, true, probe)
+	local stage = "transport." .. probe
+	local stageCount = select(2, string.gsub(generated, 'CallbackTiming%.scope%("transport%.[^"]+"', ""))
+	assert(stageCount == 1 and string.find(generated, 'CallbackTiming.scope("' .. stage .. '"', 1, true) ~= nil,
+		"each transport probe must add exactly its selected child scope")
+	assert(string.find(generated, 'CallbackTiming.scope("send.check-transport", checkTransport, true)', 1, true) ~= nil
+		and string.find(generated, "local function checkTransport(transportProbe)", 1, true) ~= nil
+		and string.find(generated, "pcall(transportValid, nil, transportProbe)", 1, true) ~= nil,
+		"only the ordinary send check must enable the selected probe while preserving transportValid arguments")
+	if probe == "descriptor" then
+		assert(string.find(generated, "checkDefinition ~= false and (if transportProbe then", 1, true) ~= nil,
+			"the descriptor probe must retain the checkDefinition short circuit")
+	elseif probe == "names" then
+		assert(string.find(generated, 'return descriptor.Name ~= "Definition" or remote.Name ~= "Reliable"', 1, true) ~= nil,
+			"the name probe must preserve the live short-circuiting name checks")
+	elseif probe == "identity" then
+		assert(string.find(generated, "return unreliableRemote == nil and #children == 2", 1, true) ~= nil
+			and string.find(generated, "transportProbeIdentity, children", 1, true) ~= nil,
+			"the identity probe must preserve the leaf count and use the existing child list")
+	else
+		assert(string.find(generated, "local children = root:GetChildren()\n        if transportProbe then CallbackTiming.scope", 1, true) ~= nil,
+			"the empty calibration must follow the existing GetChildren call")
+	end
+	luau.compile(generated)
+end
+assert(not pcall(Instrumentation.instrumentRelaySource, relaySource, false, "descriptor"),
+	"transport probes must require isolated CPU stage instrumentation")
 assert(string.find(relayGenerated, 'CallbackTiming.scope("send.validate-encode"', 1, true) == nil
 	and string.find(relayServerGenerated, 'CallbackTiming.scope("receive.validate-decode"', 1, true) == nil,
 	"ordinary receive-profile copies must not add stage scopes")
-assert(not pcall(Instrumentation.instrumentRelaySource, relaySource .. Instrumentation.exactBindings().relay),
+assert(not pcall(Instrumentation.instrumentRelaySource, relaySource .. relayBinding),
 	"changed Relay binding structure must fail closed")
-assert(not pcall(Instrumentation.instrumentNativeSource, nativeSource .. Instrumentation.exactBindings().native),
+assert(not pcall(Instrumentation.instrumentNativeSource, nativeSource .. nativeBinding),
 	"changed native binding structure must fail closed")
-assert(not pcall(Instrumentation.instrumentRelayServerSource, relayServerSource .. Instrumentation.exactBindings().relayServer),
+assert(not pcall(Instrumentation.instrumentRelayServerSource, relayServerSource .. relayServerBinding),
 	"ambiguous Relay server binding must fail closed")
 assert(not pcall(Instrumentation.instrumentRelayServerSource, relaySource), "missing server binding must fail closed")
-assert(not pcall(Instrumentation.instrumentNativeSource, nativeSource .. Instrumentation.exactBindings().nativeServer),
+assert(not pcall(Instrumentation.instrumentNativeSource, nativeSource .. nativeServerBinding),
 	"ambiguous native server binding must fail closed")
 luau.compile(relayGenerated)
 luau.compile(relayServerGenerated)
@@ -320,7 +457,10 @@ local destination = ".tmp/quick-receive-profile-test-" .. token
 assert(not fs.isDir(destination) and not fs.isFile(destination), "profile fixture path collided")
 local beforeRelay = serde.hash("sha256", relaySource)
 local beforeRelayServer = serde.hash("sha256", relayServerSource)
-local records = Instrumentation.copyProfileSources(process.cwd, destination)
+local records, bindings = Instrumentation.copyProfileSources(process.cwd, destination)
+assert(bindings.relay == relayBinding and bindings.relayServer == relayServerBinding
+	and bindings.native == nativeBinding and bindings.nativeServer == nativeServerBinding,
+	"profile manifests record all four actual callback bindings")
 assert(fs.isFile(destination .. "/source/Relay/ClientSession.luau")
 	and fs.isFile(destination .. "/source/NativeReliable/init.luau")
 	and fs.isFile(destination .. "/source/Quick/CpuProfile.luau"), "profile source copies missing")
@@ -424,29 +564,34 @@ local snapshotA = ".tmp/quick-receive-snapshot-a-" .. inputToken
 local snapshotB = ".tmp/quick-receive-snapshot-b-" .. inputToken
 local cpuSnapshot = ".tmp/quick-receive-cpu-snapshot-" .. inputToken
 makeInputRoot(inputRoot)
+local lookalike = "NotClientSession.luau"
+fs.writeFile(inputRoot .. "/src/" .. lookalike, "return true\n", { overwrite = false })
 local recordsA = Instrumentation.copyProfileSources(inputRoot, snapshotA)
 local cpuRecords = Instrumentation.copyProfileSources(inputRoot, cpuSnapshot, true)
+assert(fs.readFile(cpuSnapshot .. "/source/Relay/" .. lookalike) == "return true\n",
+	"similarly named files must copy byte for byte")
 local snapshotClient = fs.readFile(snapshotA .. "/source/Relay/ClientSession.luau")
 local snapshotServer = fs.readFile(snapshotA .. "/source/Relay/ServerSession.luau")
 local cpuClient = fs.readFile(cpuSnapshot .. "/source/Relay/ClientSession.luau")
 local cpuServer = fs.readFile(cpuSnapshot .. "/source/Relay/ServerSession.luau")
 assert(string.find(snapshotClient, 'CallbackTiming.scope("send.validate-encode"', 1, true) == nil
+	and string.find(snapshotClient, 'CallbackTiming.scope("send.check-transport"', 1, true) == nil
+	and string.find(snapshotClient, 'CallbackTiming.scope("send.fire-server"', 1, true) == nil
 	and string.find(snapshotServer, 'CallbackTiming.scope("receive.validate-decode"', 1, true) == nil,
 	"the default snapshot must remain free of stage markers")
 assert(string.find(cpuClient, 'CallbackTiming.scope("send.validate-encode"', 1, true) ~= nil
 	and string.find(cpuClient, 'CallbackTiming.scope("send.handoff"', 1, true) ~= nil
+	and string.find(cpuClient, 'if not CallbackTiming.scope("send.check-transport", checkTransport) then', 1, true) ~= nil
+	and string.find(cpuClient, 'local ok = CallbackTiming.scope("send.fire-server", pcall, fire, event, ...)', 1, true) ~= nil
 	and string.find(cpuServer, 'CallbackTiming.scope("receive.validate-decode"', 1, true) ~= nil
 	and string.find(cpuServer, 'CallbackTiming.scope("receive.dispatch"', 1, true) ~= nil,
 	"only a CPU stage snapshot must include send and receive stage markers")
-assert(string.find(cpuServer,
-	'CallbackTiming.scope("receive.dispatch", dispatch, entry, event, listener, player, eventCounters, observedBytes, CallbackTiming.scope("receive.validate-decode", listener.validate, ...))',
-	1, true) ~= nil, "server stage instrumentation must preserve observed receive content bytes")
 assert(cpuRecords["source/Relay/ClientSession.luau"].sourceSha256 == serde.hash("sha256", fs.readFile("src/ClientSession.luau"))
 	and cpuRecords["source/Relay/ServerSession.luau"].sourceSha256 == serde.hash("sha256", fs.readFile("src/ServerSession.luau")),
 	"CPU stage instrumentation must record the unchanged production inputs")
 luau.compile(cpuClient)
 luau.compile(cpuServer)
-local dispatchLine = assert(string.match(cpuServer, '([^\r\n]*CallbackTiming%.scope%("receive%.dispatch"[^\r\n]*)'))
+local dispatchLine = scopedCall(cpuServer, "receive.dispatch")
 local dispatched
 local profiledDispatch = luau.load(
 	"return function(entry, event, listener, player, eventCounters, observedBytes, ...) return " .. dispatchLine .. " end",
@@ -489,8 +634,13 @@ assert(serde.hash("sha256", fs.readFile(snapshotA .. "/source/fixtures/event-v1.
 	"a fresh snapshot must not mutate an existing profile snapshot")
 assert(serde.hash("sha256", fs.readFile(snapshotA .. "/source/Quick/SchemaFixtures.luau")) == existingSchemaSnapshotHash,
 	"a fresh snapshot must not mutate an existing schema fixture snapshot")
-for _, path in { destination, inputRoot, snapshotA, snapshotB, cpuSnapshot } do
+local missingSnapshot = ".tmp/quick-receive-missing-" .. inputToken
+fs.removeFile(inputRoot .. "/src/ClientSession.luau")
+local ok, reason = pcall(Instrumentation.copyProfileSources, inputRoot, missingSnapshot)
+assert(not ok and string.find(tostring(reason), "missing profile source for relay", 1, true),
+	"missing profile targets cannot produce a usable manifest")
+for _, path in { destination, inputRoot, snapshotA, snapshotB, cpuSnapshot, missingSnapshot } do
 	assert(pcall(fs.removeDir, path), "profile fixture cleanup failed: " .. path)
 end
 
-print("PASS receive callback recorder, bounded phases, vararg/error behavior, exact instrumentation, isolated copies, hashes, mapping coverage, artifact provenance, and snapshot independence")
+print("PASS callback recording, bounded phases, varargs, scoped instrumentation, isolated copies, hashes, mappings and provenance")

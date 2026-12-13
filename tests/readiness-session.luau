@@ -212,6 +212,7 @@ do
 			UnreliableInput = { id = 4, direction = "ClientToServer", delivery = "Unreliable", fields = {} },
 		}, requests = {
 			Echo = { id = 5, request = { { name = "value", type = "u8" } }, response = { type = "boolean" } },
+			Ask = { id = 6, direction = "ServerToClient", request = {}, response = { type = "boolean" } },
 		},
 	}))
 	local serverRuntime, player, server, serverRemote = serverSetup(mixed)
@@ -238,6 +239,11 @@ do
 	local result = handle:Await()
 	assert(result.ok and result.value == false)
 	assertReady(server, "State", player, true)
+	local ask = assert(server.requests.Ask:Request(player, 1))
+	local reverse = assert(RpcFrame.peek(serverRuntime.fires[3].values[2], false))
+	assert(serverRuntime.guidCalls == 2 and reverse.sessionGuid ~= readinessAck.serverGuid,
+		"server requests and readiness use independently generated session GUIDs")
+	ask:Cancel()
 	client:Destroy()
 	server:Destroy()
 end
@@ -458,6 +464,22 @@ for _, reentry in { "remove", "destroy" } do
 	end
 	client:Destroy()
 	server:Destroy()
+end
+
+-- Detaching Once can hand off a readiness update before entering the game callback.
+do
+	local runtime, client, remote = clientSetup()
+	local calls = 0
+	assert(client.events.State:Once(function() calls += 1 end))
+	assert(client:Start())
+	remote.OnClientEvent:fire(0, assert(ReadinessFrame.challenge(serverGuid, 1)))
+	runtime.onFire = function()
+		runtime.onFire = nil
+		client:Destroy()
+	end
+	remote.OnClientEvent:fire(1, 9)
+	assert(client:GetDiagnostics().state == "Destroyed" and calls == 0,
+		"teardown during the readiness update prevents the detached callback from starting")
 end
 
 -- Client forced-Hello reentrancy preserves a newer Challenge; Destroy closes only a held identity.

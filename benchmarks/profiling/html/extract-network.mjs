@@ -126,7 +126,8 @@ self.onmessage = async function(event) {
       if (!g_Ext[key].includes(networkPlugin)) g_Ext[key].push(networkPlugin);
     }
     PrepareEvents();
-    const normalized = normalizeNetwork({ expectedMarker: input.marker,
+    const markerOptions = Array.isArray(input.marker) ? { expectedMarkers: input.marker } : { expectedMarker: input.marker };
+    const normalized = normalizeNetwork({ ...markerOptions,
       maxRawEntries: caps.rawEntries, maxRecords: caps.records });
     const plainTotals = value => ({ rx: { sum: value.rx.sum, count: value.rx.count },
       tx: { sum: value.tx.sum, count: value.tx.count } });
@@ -202,7 +203,10 @@ export async function runWorker(page, source, input) {
 }
 
 export async function extract(filename, marker = null) {
-  requireThat(marker === null || (typeof marker === 'string' && marker.length <= 256), 'marker too long');
+  requireThat(marker === null || (typeof marker === 'string' && marker.length > 0 && marker.length <= 256)
+    || (Array.isArray(marker) && marker.length > 0 && marker.length <= 32
+      && marker.every(name => typeof name === 'string' && name.length > 0 && name.length <= 256)
+      && new Set(marker).size === marker.length), 'invalid marker selection');
   const input = envelope(readBounded(filename, LIMITS.html));
   const anchor = profileAssets();
   const assets = envelope(readBounded(anchor, LIMITS.html));
@@ -248,9 +252,11 @@ async function main(args) {
     return;
   }
   args.shift();
-  requireThat(args.length >= 2, 'usage: node extract-network.mjs INPUT.html OUTPUT.json [MARKER]');
-  const [input, output, marker = null] = args;
-  requireThat(args.length <= 3, 'unexpected arguments');
+  requireThat(args.length >= 2, 'usage: node extract-network.mjs INPUT.html OUTPUT.json [MARKER | --markers MARKER...]');
+  const [input, output] = args;
+  const marker = args.length === 2 ? null : args[2] === '--markers' ? args.slice(3) : args[2];
+  requireThat((args.length <= 3 && args[2] !== '--markers')
+    || (args[2] === '--markers' && args.length >= 4 && args.length <= 35), 'unexpected arguments');
   requireThat(!fs.existsSync(output), 'output already exists');
   const result = await extract(input, marker);
   const json = JSON.stringify(result, null, 2) + '\n';

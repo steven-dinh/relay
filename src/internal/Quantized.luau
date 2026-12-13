@@ -1,21 +1,21 @@
-local MAXIMUM_LEVELS = 4_294_967_296
+local NumericFormats = require(if script then script.Parent.NumericFormats else "./NumericFormats")
+local INTEGERS = NumericFormats.integers
+local numberToken = require(if script then script.Parent.Descriptor else "./Descriptor").numberToken
+local MAXIMUM_LEVELS = INTEGERS.u32.maximum + 1
 local MINIMUM_STEP = 2 ^ -974
 local EPSILON = 2 ^ -52
 
 local function encodedWidth(maximumIndex)
-	if maximumIndex <= 255 then return 1 end
-	if maximumIndex <= 65_535 then return 2 end
-	if maximumIndex <= 16_777_215 then return 3 end
+	if maximumIndex <= INTEGERS.u8.maximum then return 1 end
+	if maximumIndex <= INTEGERS.u16.maximum then return 2 end
+	if maximumIndex <= INTEGERS.u24.maximum then return 3 end
 	return 4
 end
 
 local function readIndex(value, offset, width)
 	if width == 1 then return buffer.readu8(value, offset) end
 	if width == 2 then return buffer.readu16(value, offset) end
-	if width == 3 then
-		return buffer.readu8(value, offset) + buffer.readu8(value, offset + 1) * 256
-			+ buffer.readu8(value, offset + 2) * 65_536
-	end
+	if width == 3 then return NumericFormats.readu24(value, offset) end
 	return buffer.readu32(value, offset)
 end
 
@@ -25,9 +25,7 @@ local function writeIndex(output, offset, width, index)
 	elseif width == 2 then
 		buffer.writeu16(output, offset, index)
 	elseif width == 3 then
-		buffer.writeu8(output, offset, index % 256)
-		buffer.writeu8(output, offset + 1, math.floor(index / 256) % 256)
-		buffer.writeu8(output, offset + 2, math.floor(index / 65_536) % 256)
+		NumericFormats.writeu24(output, offset, index)
 	else
 		buffer.writeu32(output, offset, index)
 	end
@@ -39,12 +37,6 @@ end
 
 local function canonicalZero(value)
 	return if value == 0 then 0 else value
-end
-
-local function exactFloatToken(value)
-	local bytes = buffer.create(8)
-	buffer.writef64(bytes, 0, canonicalZero(value))
-	return string.format("%08x%08x", buffer.readu32(bytes, 4), buffer.readu32(bytes, 0))
 end
 
 local function decodeIndex(minimum, maximum, step, maximumIndex, maximumError, value)
@@ -107,9 +99,9 @@ local function schema(source)
 		return nil, ".step", "maximum quantization error must be finite and positive"
 	end
 	local width = encodedWidth(maximumIndex)
-	local descriptorToken = (if width <= 2 then "Q1," else "Q2,") .. exactFloatToken(minimum)
-		.. "," .. exactFloatToken(maximum)
-		.. "," .. exactFloatToken(step) .. "," .. tostring(maximumIndex) .. "," .. tostring(width)
+	local descriptorToken = (if width <= 2 then "Q1," else "Q2,") .. numberToken(minimum)
+		.. "," .. numberToken(maximum)
+		.. "," .. numberToken(step) .. "," .. tostring(maximumIndex) .. "," .. tostring(width)
 
 	return {
 		type = "quantized",
@@ -184,7 +176,6 @@ end
 return table.freeze({
 	MAXIMUM_LEVELS = MAXIMUM_LEVELS,
 	MINIMUM_STEP = MINIMUM_STEP,
-	numberToken = exactFloatToken,
 	schema = schema,
 	compile = compile,
 })

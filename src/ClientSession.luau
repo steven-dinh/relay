@@ -1,4 +1,8 @@
 local Definition = require(if script then script.Parent.Definition else "./Definition")
+local Ownership = require(if script then script.Parent.internal.TransportOwnership else "./internal/TransportOwnership")
+local EndpointZero = require(if script then script.Parent.internal.EndpointZero else "./internal/EndpointZero")
+local SessionGuid = require(if script then script.Parent.internal.SessionGuid else "./internal/SessionGuid")
+local RequestReceiver = require(if script then script.Parent.internal.RequestReceiver else "./internal/RequestReceiver")
 local PendingRequests = require(if script then script.Parent.internal.PendingRequests else "./internal/PendingRequests")
 local Frame = require(if script then script.Parent.internal.Frame else "./internal/Frame")
 local Diagnostics = require(if script then script.Parent.internal.Diagnostics else "./internal/Diagnostics")
@@ -8,54 +12,18 @@ local TokenBucket = require(if script then script.Parent.internal.TokenBucket el
 local ReadinessFrame = require(if script then script.Parent.internal.ReadinessFrame else "./internal/ReadinessFrame")
 local OrderedFrame = require(if script then script.Parent.internal.OrderedFrame else "./internal/OrderedFrame")
 local InstanceRefs = require(if script then script.Parent.internal.InstanceRefs else "./internal/InstanceRefs")
+local Queue = require(if script then script.Parent.internal.QueueLifecycle else "./internal/QueueLifecycle")
 local Batch = require(if script then script.Parent.internal.Batch else "./internal/Batch")
-local BatchFrame = require(if script then script.Parent.internal.BatchFrame else "./internal/BatchFrame")
+local SessionCodecs = require(if script then script.Parent.internal.SessionCodecs else "./internal/SessionCodecs")
+local BatchReceiver = require(if script then script.Parent.internal.BatchReceiver else "./internal/BatchReceiver")
 local PacedBatcher = require(if script then script.Parent.internal.PacedBatcher else "./internal/PacedBatcher")
 local StateQueue = require(if script then script.Parent.internal.StateQueue else "./internal/StateQueue")
 local Timestamps = require(if script then script.Parent.internal.Timestamps else "./internal/Timestamps")
 
+type StartFailure = typeof(require(script.Parent.internal.Diagnostics).startFailure("Root", "TransportFailure", nil))
+
 local activeSessions = {}
-local MAXIMUM_NAMED_SESSIONS = 8
-local MAXIMUM_CALL_ID = 4_294_967_295
 local MAXIMUM_READINESS_COUNTER = 4_294_967_295
-local MAXIMUM_READINESS_BYTES = 90
-local MAXIMUM_ORDERED_COUNTER = 4_294_967_296
-local MAXIMUM_BATCH_RECORDS = 32
-local EMPTY_REFERENCES = table.freeze({ n = 0 })
-
-local function canonicalGuid(value)
-    if type(value) ~= "string" or #value ~= 36 then
-        return nil
-    end
-    for index = 1, 36 do
-        local byte = string.byte(value, index)
-        if index == 9 or index == 14 or index == 19 or index == 24 then
-            if byte ~= 45 then return nil end
-        elseif not ((byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 70)
-            or (byte >= 97 and byte <= 102)) then
-            return nil
-        end
-    end
-    return string.lower(value)
-end
-
-local function disconnect(connection)
-    connection:Disconnect()
-end
-
-local function validNamespace(value)
-    if value == nil then return true end
-    return type(value) == "string" and #value >= 1 and #value <= 32
-        and string.match(value, "^[a-z][a-z0-9_%-]*$") ~= nil
-end
-
-local function activeNamedSessions()
-    local count = 0
-    for rootName in activeSessions do
-        if rootName ~= "RelayRemotes" then count += 1 end
-    end
-    return count
-end
 
 local function validOptions(options)
     if type(options) ~= "table" or getmetatable(options) ~= nil then
@@ -69,17 +37,8 @@ local function validOptions(options)
     end
 
     local timeout = options.startupTimeoutSeconds
-    local diagnostics = options.diagnostics
-    if diagnostics ~= nil then
-        if type(diagnostics) ~= "table" or getmetatable(diagnostics) ~= nil then return false end
-        for key in diagnostics do
-            if key ~= "traffic" and key ~= "reports" then return false end
-        end
-        if diagnostics.traffic ~= nil and type(diagnostics.traffic) ~= "boolean" then return false end
-        if diagnostics.reports ~= nil and type(diagnostics.reports) ~= "boolean" then return false end
-    end
     return type(timeout) == "number" and timeout > 0 and timeout <= 60
-        and validNamespace(options.namespace)
+        and Diagnostics.validOptions(options.diagnostics) and Ownership.validNamespace(options.namespace)
 end
 
 local function create(definition, options)
@@ -96,9 +55,7 @@ local function create(definition, options)
     end
 
     local timeout = options.startupTimeoutSeconds
-    local rootName = if options.namespace == nil then "RelayRemotes" else `RelayRemotes_{options.namespace}`
-    local markerName = `RelayClientSession_{rootName}`
-    local isNamedNamespace = options.namespace ~= nil
+    local rootName, markerName = Ownership.names(options.namespace)
     local state = "Created"
     local explicitlyDestroyed = false
     local identity = {}
@@ -107,137 +64,30 @@ local function create(definition, options)
     local storage, root, descriptor, remote, unreliableRemote, marker = nil, nil, nil, nil, nil, nil
     local connections, storageSiblingWatchers = {}, {}
     local receivers = {}
-    local pendingById, pendingMethodCounts = {}, {}
-    local inboundRequestListeners, inboundActiveRequests = {}, {}
-    local inboundReplayGuids, inboundReplayCallIds
-    local inboundReplayCursor, inboundRequestCount = 1, 0
-    local inboundMethodCounts = {}
-    local inboundRefusalBucket = nil
-    local requestRuntimes = {}
+    local inboundRequestListeners = {}
+    local codecs = SessionCodecs.compile(compiled, "ClientToServer", Frame.compile, nil, Timestamps.sample)
+    local requestRuntimes = codecs.requests
+    local inboundRequests = if codecs.hasIncomingRequests then RequestReceiver.new() else nil
+    local inboundRequestCount = 0
+    local inboundRefusalBucket = if codecs.hasRefusalMethods then TokenBucket.new(8, 8) else nil
     local receiveRpc
-    local pendingCount, callIdCounter, rpcSessionGuid = 0, 0, nil
+    local callIdCounter, rpcSessionGuid = 0, nil
     local readinessServerGuid, readinessGenerationHighWater, readinessHeldGeneration = nil, nil, nil
-    local readinessRevision, readinessMask, readinessExhausted = 0, nil, false
+    local readinessRevision, readinessExhausted = 0, false
+    local readinessMask: string? = nil
     local readinessCompiled = compiled.readiness
     local orderedSendSequences, orderedReceiveHighWater = {}, {}
     local orderedGeneration = 0
     local orderedInitAttempt = nil
-    local rpcClockHighWater = -math.huge
+    local rpcNow = Timestamps.monotonic(os.clock)
     local batchOwner = nil
-    local queuedReceivers = {}
-    for eventId, event in compiled.queuedById or {} do
-        if event.direction == "ServerToClient" then
-            queuedReceivers[eventId] = {
-                event = event,
-                decode = Frame.compile(event, "decode"),
-            }
-        end
-    end
     local diagnostics = Diagnostics.create(compiled.events, "Client", nil, { perEndpoint = 1 }, nil,
         compiled.requests, options.diagnostics)
-    local diagnosticsActive = true
+    local count, validatedTraffic, validatedRows, sentControl = Diagnostics.recorders(diagnostics)
+    local batchReceiver = BatchReceiver.compile(compiled, codecs.decoders, diagnostics, count)
     local fixedTrafficBytes = if diagnostics.traffic ~= nil then {} else nil
 
-    local function rpcNow()
-        local now = os.clock()
-        if now > rpcClockHighWater then
-            rpcClockHighWater = now
-        end
-        return rpcClockHighWater
-    end
-
-    local function settlePending(record, result)
-        return PendingRequests.settle(record, result, function()
-            if pendingById[record.callId] ~= record then return false end
-            pendingById[record.callId] = nil
-            pendingCount -= 1
-            local methodCount = pendingMethodCounts[record.methodId] - 1
-            pendingMethodCounts[record.methodId] = if methodCount == 0 then nil else methodCount
-            return true
-        end)
-    end
-
-    local function settleAllPending(code)
-        local pending = table.clone(pendingById)
-        for _, record in pending do
-            settlePending(record, PendingRequests.failure(code))
-        end
-    end
-
-    local reportReasons = {
-        invalidEndpoint = "InvalidEndpoint",
-        wrongChannel = "WrongChannel",
-        noListener = "NoListener",
-        busy = "Busy",
-        invalidPayload = "InvalidPayload",
-        stale = "Stale",
-        handlerErrors = "HandlerError",
-        transportFailures = "TransportFailure",
-        transportLosses = "TransportLoss",
-    }
-
-    local function count(name, eventCounters, endpointId, delivery, includeReport)
-        if not diagnosticsActive then return end
-        Diagnostics.increment(diagnostics.counters, name)
-        if eventCounters ~= nil and eventCounters[name] ~= nil then
-            Diagnostics.increment(eventCounters, name)
-        end
-        if includeReport ~= false and diagnostics.reports ~= nil then
-            local reason = reportReasons[name]
-            if reason ~= nil then Diagnostics.report(diagnostics, reason, endpointId, delivery) end
-        end
-    end
-
-    local function knownEndpointId(endpointId)
-        if type(endpointId) ~= "number" or endpointId < 1 or endpointId > 65_535 or endpointId % 1 ~= 0 then
-            return nil
-        end
-        local endpoint = compiled.byId[endpointId] or compiled.requestsById[endpointId]
-        return if endpoint == nil then nil else endpoint.id
-    end
-
-    local function observedTraffic(delivery, endpointId, ...)
-        if not diagnosticsActive or diagnostics.traffic == nil then return nil end
-        local bytes = ByteUnits.exactInbound(endpointId, ...)
-        Diagnostics.addTraffic(diagnostics, nil, delivery, "receivedPackets", 1)
-        if bytes == nil then
-            Diagnostics.addTraffic(diagnostics, nil, delivery, "unmeasuredPackets", 1)
-        else
-            Diagnostics.addTraffic(diagnostics, nil, delivery, "receivedBytes", bytes)
-        end
-        if endpointId ~= 0 then
-            local endpointBytes = bytes
-            local event = compiled.byId[endpointId]
-            if event ~= nil and event.ordered and endpointBytes ~= nil then
-                endpointBytes = if endpointBytes >= 8 then endpointBytes - 8 else nil
-            end
-            Diagnostics.observeEndpoint(diagnostics, endpointId, delivery, endpointBytes)
-        end
-        return bytes
-    end
-
-    local function validatedTraffic(endpointId, delivery, bytes)
-		if not diagnosticsActive then return end
-        Diagnostics.recordValidated(diagnostics, endpointId, delivery, bytes)
-    end
-
-    local function receivedRows(delivery, rows)
-		if not diagnosticsActive then return end
-        Diagnostics.recordReceivedRows(diagnostics, delivery, rows)
-    end
-
-    local function observedMethod(methodId, delivery, header)
-		if not diagnosticsActive or diagnostics.traffic == nil then return end
-		local bytes = if header.referencesValid == false then nil else header.bodyBytes
-			+ (header.referenceCount or 0) * ByteUnits.REFERENCE_BYTES
-		Diagnostics.observeEndpoint(diagnostics, methodId, delivery, bytes)
-	end
-
-	local function sentControl(delivery, packet)
-		if not diagnosticsActive or diagnostics.traffic == nil then return end
-		local bytes = buffer.len(packet)
-		Diagnostics.recordSentSingle(diagnostics, nil, delivery, bytes, bytes, 1, 1)
-	end
+    local pendingCalls = PendingRequests.new(rpcNow)
 
     local function markerValid()
         return marker ~= nil and (storage:FindFirstChild(markerName) == marker
@@ -245,25 +95,12 @@ local function create(definition, options)
             and marker:FindFirstChildWhichIsA("Instance") == nil
     end
 
-    local function uniqueName(name, owned)
-        if storage == nil then return false end
-        local matches = 0
-        for _, child in storage:GetChildren() do
-            if child.Name == name then
-                matches += 1
-                if owned ~= nil and child ~= owned then return false end
-            end
-        end
-        if owned == nil then return matches <= 1 end
-        return matches == 1
-    end
-
     local function uniqueRoot()
-        return uniqueName(rootName, root)
+        return Ownership.unique(storage, rootName, root)
     end
 
     local function uniqueMarker()
-        return uniqueName(markerName, marker)
+        return Ownership.unique(storage, markerName, marker)
     end
 
     local function stop(nextState)
@@ -272,7 +109,7 @@ local function create(definition, options)
         end
         state = nextState
         diagnostics.lastStartFailure = nil
-        diagnosticsActive = false
+        diagnostics.active = false
         if batchOwner ~= nil then
             batchOwner.alive = false
             batchOwner.terminalError = Definition.error(nextState)
@@ -282,23 +119,11 @@ local function create(definition, options)
         end
         attempt = nil
         orderedInitAttempt = nil
-        settleAllPending(nextState)
-        for _, listener in inboundRequestListeners do
-            listener.active = false
-            listener.handler = nil
-        end
-        table.clear(inboundRequestListeners)
-        for _, active in inboundActiveRequests do
-            for _, lease in active do lease.active = false end
-        end
-        table.clear(inboundActiveRequests)
-        inboundReplayGuids, inboundReplayCallIds = nil, nil
-        inboundReplayCursor, inboundRequestCount = 1, 0
-        table.clear(inboundMethodCounts)
+        PendingRequests.settleAll(pendingCalls, nextState)
+        RequestReceiver.clearListeners(inboundRequestListeners)
+        inboundRequests, inboundRequestCount = nil, 0
         inboundRefusalBucket = nil
-        if activeSessions[rootName] == identity then
-            activeSessions[rootName] = nil
-        end
+        Ownership.release(activeSessions, rootName, identity)
         for _, receiver in receivers do
             receiver.handler = nil
             receiver.connection = nil
@@ -307,14 +132,8 @@ local function create(definition, options)
             receiver.busy = false
             receiver.batchLease = nil
         end
-        for _, connection in connections do
-            pcall(disconnect, connection)
-        end
-        table.clear(connections)
-        for _, connection in storageSiblingWatchers do
-            pcall(disconnect, connection)
-        end
-        table.clear(storageSiblingWatchers)
+        Ownership.disconnectAll(connections)
+        Ownership.disconnectAll(storageSiblingWatchers)
         local ownedMarker = marker
         marker = nil
         if ownedMarker ~= nil then
@@ -367,27 +186,15 @@ local function create(definition, options)
                 or (children[1] == remote and children[2] == descriptor))
     end
 
-    local function watchStorageSibling(child)
-        if child == root or child == marker or child.Parent ~= storage or storageSiblingWatchers[child] ~= nil then
-            return
+    local function siblingRenamed(name)
+        if state ~= "Starting" and state ~= "Started" then return end
+        if (name == rootName and not uniqueRoot()) or (name == markerName and not uniqueMarker()) then
+            stop("Disconnected")
         end
-        storageSiblingWatchers[child] = child:GetPropertyChangedSignal("Name"):Connect(function()
-            if (state == "Starting" or state == "Started") and child.Parent == storage then
-                if child.Name == rootName and not uniqueRoot() then
-                    stop("Disconnected")
-                elseif child.Name == markerName and not uniqueMarker() then
-                    stop("Disconnected")
-                end
-            end
-        end)
     end
 
-    local function unwatchStorageSibling(child)
-        local connection = storageSiblingWatchers[child]
-        if connection ~= nil then
-            storageSiblingWatchers[child] = nil
-            pcall(disconnect, connection)
-        end
+    local function trackSibling(child)
+        Ownership.trackSibling(storageSiblingWatchers, storage, child, child == root or child == marker, siblingRenamed)
     end
 
     local function checkTransport()
@@ -401,11 +208,7 @@ local function create(definition, options)
 
     local function storageChanged(child)
         if state ~= "Starting" and state ~= "Started" then return end
-        if child.Parent == storage then
-            watchStorageSibling(child)
-        else
-            unwatchStorageSibling(child)
-        end
+        trackSibling(child)
         if not uniqueMarker() or not uniqueRoot() then
             stop("Disconnected")
         elseif state == "Started" then
@@ -421,21 +224,8 @@ local function create(definition, options)
         if not uniqueRoot() then
             return "RemoteOwnershipConflict"
         end
-        if storage:FindFirstChild(markerName) ~= nil then
-            return "AlreadyStarted"
-        end
-        if isNamedNamespace then
-            local count = 0
-            for _, child in storage:GetChildren() do
-                if string.sub(child.Name, 1, #"RelayClientSession_RelayRemotes_")
-                    == "RelayClientSession_RelayRemotes_" then
-                    count += 1
-                end
-            end
-            if count >= MAXIMUM_NAMED_SESSIONS then
-                return "RemoteOwnershipConflict"
-            end
-        end
+        local conflict = Ownership.conflict(storage, rootName, markerName)
+        if conflict ~= nil then return conflict end
         marker = Instance.new("Folder")
         marker.Name = markerName
         local function loseMarker()
@@ -450,11 +240,7 @@ local function create(definition, options)
         table.insert(connections, marker.Destroying:Connect(loseMarker))
         table.insert(connections, marker.ChildAdded:Connect(loseMarker))
         table.insert(connections, marker.ChildRemoved:Connect(loseMarker))
-        table.insert(connections, storage.ChildAdded:Connect(storageChanged))
-        table.insert(connections, storage.ChildRemoved:Connect(storageChanged))
-        for _, child in storage:GetChildren() do
-            watchStorageSibling(child)
-        end
+        Ownership.observeStorage(storage, connections, trackSibling, storageChanged)
         marker.Parent = storage
         if state ~= "Starting" then
             return "RemoteOwnershipConflict"
@@ -496,8 +282,7 @@ local function create(definition, options)
         if state ~= "Started" then
             return false, Definition.error(state)
         end
-        count("sendHandoffs")
-        sentControl("Reliable", packet)
+        sentControl(packet)
         return true, nil
     end
 
@@ -544,18 +329,10 @@ local function create(definition, options)
         end
     end
 
-    local function receiveReadiness(delivery, packet)
-        if delivery ~= "Reliable" then
-            count("wrongChannel", nil, nil, delivery)
-            return
-        end
-        if readinessCompiled == nil then
-            count("invalidEndpoint", nil, nil, delivery)
-            return
-        end
+    local function receiveReadiness(packet)
         local header = ReadinessFrame.peek(packet, false, readinessCompiled.count)
         if header == nil then
-            count("invalidPayload", nil, nil, delivery)
+            count("invalidPayload", nil, nil, "Reliable")
             return
         end
         if readinessExhausted then
@@ -563,7 +340,7 @@ local function create(definition, options)
         end
         if (readinessServerGuid ~= nil and header.serverGuid ~= readinessServerGuid)
             or (readinessGenerationHighWater ~= nil and header.generation <= readinessGenerationHighWater) then
-            count("invalidEndpoint", nil, nil, delivery)
+            count("invalidEndpoint", nil, nil, "Reliable")
             return
         end
         readinessServerGuid = header.serverGuid
@@ -624,192 +401,48 @@ local function create(definition, options)
     end
 
     local function receiveBatch(delivery, packet, kind, references)
-        local limit = if delivery == "Reliable" then 8_192 else 900
-        local header, scan = BatchFrame.open(packet, limit, references)
-        if header == nil or header.kind ~= kind then
-            count("invalidPayload", nil, nil, delivery)
-            return
-        end
-        if compiled.queuedById == nil then
-            count("invalidEndpoint", nil, nil, delivery)
-            return
-        end
-
-        local metadataError
-        local metadataEndpointId
-        local rows, readBody = scan(function(eventId)
-            local queued = queuedReceivers[eventId]
-            if queued == nil then
-                metadataError = "invalidEndpoint"
-                if diagnosticsActive and diagnostics.reports ~= nil then
-                    metadataEndpointId = knownEndpointId(eventId)
-                end
-                return nil
-            end
-            if queued.event.delivery ~= delivery then
-                metadataError = "wrongChannel"
-                if diagnosticsActive and diagnostics.reports ~= nil then
-                    metadataEndpointId = knownEndpointId(eventId)
-                end
-                return nil
-            end
-            if kind == 2 and queued.event.queue ~= "State" then
-                metadataError = "invalidEndpoint"
-                if diagnosticsActive and diagnostics.reports ~= nil then
-                    metadataEndpointId = knownEndpointId(eventId)
-                end
-                return nil
-            end
-            return queued.event
-        end)
-        if rows == nil then
-            count(metadataError or "invalidPayload", nil,
-                if metadataError == nil then nil else metadataEndpointId, delivery)
-            return
-        end
-        receivedRows(delivery, rows)
-
-        local tuples = table.create(#rows)
-        for index, row in rows do
-            local queued = queuedReceivers[row.event.id]
-            local body, localReferences = readBody(index)
-            if body == nil then
-                count("invalidPayload", diagnostics.byId[row.event.id], row.event.id, delivery)
-                return
-            end
-            local values = if localReferences == nil then table.pack(queued.decode(body))
-                else table.pack(queued.decode(body, table.unpack(localReferences, 1, localReferences.n)))
-            if values[1] ~= true then
-                count("invalidPayload", diagnostics.byId[row.event.id], row.event.id, delivery)
-                return
-            end
-            tuples[index] = values
-        end
-        if diagnostics.traffic ~= nil then
-            for index, row in rows do
-                validatedTraffic(row.event.id, delivery,
-                    row.length + row.referenceCount * ByteUnits.REFERENCE_BYTES)
-            end
-        end
+        local rows, readBody = batchReceiver.scan(delivery, packet, kind, references)
+        if rows == nil then return end
+        local tuples = batchReceiver.decode(rows, readBody)
+        if tuples == nil then return end
+        validatedRows(delivery, rows)
         dispatchBatch(rows, tuples)
     end
 
-    local function receiveEndpointZero(delivery, ...)
-        local argumentCount = select("#", ...)
-        if argumentCount < 1 then
-            count("invalidPayload", nil, nil, delivery)
-            return
-        end
-        local packet = select(1, ...)
-        if typeof(packet) ~= "buffer" then
-            count("invalidPayload", nil, nil, delivery)
-            return
-        end
-        local length = buffer.len(packet)
-        if length < 2 or length > 8_192 then
-            count("invalidPayload", nil, nil, delivery)
-            return
-        end
-        if state == "Starting" then
-            if argumentCount ~= 1 then
-                count("invalidPayload", nil, nil, delivery)
-                return
-            end
-            if length > MAXIMUM_READINESS_BYTES then
-                count("invalidPayload", nil, nil, delivery)
-                return
-            end
-            if buffer.readu8(packet, 0) ~= 2 or buffer.readu8(packet, 1) ~= 33 then
-                count("invalidEndpoint", nil, nil, delivery)
-                return
-            end
-            if delivery ~= "Reliable" then
-                count("wrongChannel", nil, nil, delivery)
-                return
-            end
+    local function receiveEndpointZero(delivery, packet, ...)
+        local extra = select("#", ...)
+        local route, kind = EndpointZero.classify(if state == "Starting" then "Starting" else "Client",
+            compiled, delivery, packet, extra)
+        if route == "rpc" then
+            receiveRpc(delivery, packet, ...)
+        elseif route == "batch" then
+            receiveBatch(delivery, packet, kind, if extra > 0 then table.pack(...) else nil)
+        elseif route == "readiness" then
+            receiveReadiness(packet)
+        elseif route == "ordered" then
             local header = OrderedFrame.readInitialization(packet)
             if header == nil then
                 count("invalidPayload", nil, nil, delivery)
                 return
             end
             local pending = orderedInitAttempt
-            if not compiled.hasOrderedClientToServer or pending == nil or pending.attempt ~= attempt
+            if state ~= "Starting" or pending == nil or pending.attempt ~= attempt
                 or not pending.helloSent or pending.generation ~= nil or header.clientGuid ~= pending.clientGuid then
                 count("stale", nil, nil, delivery)
                 return
             end
             pending.generation = header.generation
             if pending.finish ~= nil then
-                pending.finish(nil)
+                pending.finish(header.generation)
             end
-            return
+        else
+            count(route, nil, nil, delivery)
         end
-        local format = buffer.readu8(packet, 0)
-        if format == RpcFrame.LEGACY_WIRE_TAG or format == RpcFrame.V2_WIRE_TAG then
-            receiveRpc(delivery, packet, select(2, ...))
-            return
-        end
-        if format ~= 2 and format ~= 5 then
-            count("invalidPayload", nil, nil, delivery)
-            return
-        end
-        local kind = buffer.readu8(packet, 1)
-        if kind == 1 or kind == 2 then
-            if argumentCount > InstanceRefs.MAXIMUM_REFERENCES + 1 then
-                count("invalidPayload", nil, nil, delivery)
-                return
-            end
-            local references = if argumentCount > 1 then table.pack(select(2, ...)) else nil
-            receiveBatch(delivery, packet, kind, references)
-            return
-        end
-        if argumentCount ~= 1 or format ~= 2 then
-            count("invalidPayload", nil, nil, delivery)
-            return
-        end
-        if kind == 32 or kind == 33 then
-            if length > MAXIMUM_READINESS_BYTES then
-                count("invalidPayload", nil, nil, delivery)
-                return
-            end
-            if delivery ~= "Reliable" then
-                count("wrongChannel", nil, nil, delivery)
-                return
-            end
-            if kind ~= 33 or not compiled.hasOrderedClientToServer then
-                count("invalidEndpoint", nil, nil, delivery)
-                return
-            end
-            if OrderedFrame.readInitialization(packet) == nil then
-                count("invalidPayload", nil, nil, delivery)
-            else
-                count("stale", nil, nil, delivery)
-            end
-            return
-        end
-        if kind < 16 or kind > 19 then
-            count("invalidEndpoint", nil, nil, delivery)
-            return
-        end
-        if length > MAXIMUM_READINESS_BYTES then
-            count("invalidPayload", nil, nil, delivery)
-            return
-        end
-        receiveReadiness(delivery, packet)
     end
 
     local function fire(event, ...)
         local transport = if event.delivery == "Unreliable" then unreliableRemote else remote
         transport:FireServer(event.id, ...)
-    end
-
-    local function withTimestamp(event, encode)
-        if event.timestampWindow == nil then return encode end
-        return function(...)
-            local serverTime = Timestamps.sample()
-            if serverTime == nil then return nil end
-            return encode(serverTime, ...)
-        end
     end
 
     local function sendValidated(event, valid, ...)
@@ -820,24 +453,24 @@ local function create(definition, options)
             return false, Definition.error("Disconnected")
         end
         local contentBytes
-        if diagnosticsActive and diagnostics.traffic ~= nil and not event.ordered then
+        if diagnostics.active and diagnostics.traffic ~= nil and not event.ordered then
             contentBytes = fixedTrafficBytes[event.id] or ByteUnits.exactInbound(event.id, ...)
         end
         if event.ordered then
-            local encodedPayload = select(1, ...)
-            local references = if event.hasReferences then table.pack(select(2, ...)) else nil
             if event.hasReferences and not InstanceRefs.scopeArguments(nil, ...) then
                 return false, Definition.error("InvalidPayload")
             end
-            local sequence = ((orderedSendSequences[event.id] or 0) + 1) % MAXIMUM_ORDERED_COUNTER
-            local packet = OrderedFrame.wrap(event, encodedPayload, orderedGeneration, sequence, references)
+            local packet, sequence, references = OrderedFrame.prepare(event, orderedGeneration,
+                orderedSendSequences[event.id], nil, ...)
             if packet == nil then
                 return false, Definition.error("InvalidPayload")
             end
-            if diagnosticsActive and diagnostics.traffic ~= nil then
+            local packetBytes
+            if diagnostics.active and diagnostics.traffic ~= nil then
                 local referenceCount = if references == nil then 0 else references.n
-                local endpointBytes = buffer.len(packet) - 8 + referenceCount * ByteUnits.REFERENCE_BYTES
-                Diagnostics.recordSubmitted(diagnostics, event.id, event.delivery, endpointBytes)
+                packetBytes = buffer.len(packet) + referenceCount * ByteUnits.REFERENCE_BYTES
+                contentBytes = packetBytes - OrderedFrame.OVERHEAD_BYTES
+                Diagnostics.recordSubmitted(diagnostics, event.id, event.delivery, contentBytes)
             end
             orderedSendSequences[event.id] = sequence
             local ok = if references == nil then pcall(fire, event, packet)
@@ -850,16 +483,12 @@ local function create(definition, options)
                 return false, Definition.error("TransportFailure")
             end
             count("sendHandoffs", diagnostics.byId[event.id])
-            if diagnosticsActive and diagnostics.traffic ~= nil then
-                local referenceCount = if references == nil then 0 else references.n
-                local endpointBytes = buffer.len(packet) - 8 + referenceCount * ByteUnits.REFERENCE_BYTES
-                Diagnostics.recordSentSingle(diagnostics, event.id, event.delivery,
-                    buffer.len(packet) + referenceCount * ByteUnits.REFERENCE_BYTES,
-                    endpointBytes, 1, 1)
+            if packetBytes ~= nil and diagnostics.active then
+                Diagnostics.recordSentSingle(diagnostics, event.id, event.delivery, packetBytes, contentBytes, 1, 1)
             end
             return true, nil
         end
-        if diagnosticsActive and diagnostics.traffic ~= nil then
+        if diagnostics.active and diagnostics.traffic ~= nil then
             Diagnostics.recordSubmitted(diagnostics, event.id, event.delivery, contentBytes)
         end
         local ok = pcall(fire, event, ...)
@@ -871,7 +500,7 @@ local function create(definition, options)
             return false, Definition.error("TransportFailure")
         end
         count("sendHandoffs", diagnostics.byId[event.id])
-        if diagnosticsActive and diagnostics.traffic ~= nil then
+        if diagnostics.active and diagnostics.traffic ~= nil then
             Diagnostics.recordSentSingle(diagnostics, event.id, event.delivery,
                 contentBytes, contentBytes, 1, 1)
         end
@@ -906,24 +535,40 @@ local function create(definition, options)
         return connection, nil
     end
 
-    local batchEvents = {}
-    for name, event in compiled.events do
-        local queued = if compiled.queuedById == nil then nil else compiled.queuedById[event.id]
-        if event.direction == "ClientToServer" and queued ~= nil then
-            batchEvents[name] = {
-                id = queued.id,
-                delivery = queued.delivery,
-                queue = queued.queue,
-                hasReferences = queued.hasReferences == true,
-                encode = withTimestamp(queued, Frame.compile(queued, "encode")),
-            }
+    local function handoffAfterCheck(delivery, packet, _, references)
+        if state ~= "Started" or not batchOwner.alive then
+            return false, batchOwner.terminalError or Definition.error(state), 0
         end
+        local transport = if delivery == "Unreliable" then unreliableRemote else remote
+        if references ~= nil and not InstanceRefs.scopeArguments(nil, packet,
+            table.unpack(references, 1, references.n)) then
+            return false, Definition.error("InvalidPayload"), 0
+        end
+        local ok = if references == nil then pcall(transport.FireServer, transport, 0, packet)
+            else pcall(transport.FireServer, transport, 0, packet, table.unpack(references, 1, references.n))
+        if ok then
+            count("sendHandoffs")
+        else
+            count("transportFailures", nil, nil, delivery)
+            if state == "Started" then
+                checkTransport()
+            end
+            return false, Definition.error("TransportFailure"), 0
+        end
+        if state ~= "Started" then
+            return false, Definition.error(state), 1
+        end
+        if not checkTransport() then
+            return false, Definition.error(state), 1
+        end
+        return true, nil, 1
     end
+
     batchOwner = {
         alive = true,
         terminalError = nil,
         diagnostics = diagnostics,
-        events = batchEvents,
+        events = codecs.encoders,
         batch = nil,
         pacedBatcher = nil,
         flushOwner = nil,
@@ -940,88 +585,36 @@ local function create(definition, options)
             return true, nil
         end,
         now = rpcNow,
-        handoff = function(delivery, packet, _, references)
-            if state ~= "Started" or not batchOwner.alive then
-                return false, batchOwner.terminalError or Definition.error(state), 0
-            end
-            if not checkTransport() then
-                return false, Definition.error(state), 0
-            end
-            local transport = if delivery == "Unreliable" then unreliableRemote else remote
-            if references ~= nil and not InstanceRefs.scopeArguments(nil, packet,
-                table.unpack(references, 1, references.n)) then
-                return false, Definition.error("InvalidPayload"), 0
-            end
-            local ok = if references == nil then pcall(transport.FireServer, transport, 0, packet)
-                else pcall(transport.FireServer, transport, 0, packet, table.unpack(references, 1, references.n))
-            if ok then
-                count("sendHandoffs")
-            else
-                count("transportFailures", nil, nil, delivery)
-                if state == "Started" then
-                    checkTransport()
-                end
-                return false, Definition.error("TransportFailure"), 0
-            end
-            if state ~= "Started" then
-                return false, Definition.error(state), 1
-            end
-            if not checkTransport() then
-                return false, Definition.error(state), 1
-            end
-            return true, nil, 1
+        handoffFirstFifoChannel = handoffAfterCheck,
+        handoff = function(delivery, packet, audience, references)
+            local alive, problem = batchOwner.check()
+            if not alive then return false, problem, 0 end
+            return handoffAfterCheck(delivery, packet, audience, references)
         end,
     }
 
     local function createBatch(flushAfter, reusable)
-        if state == "Destroyed" or state == "Disconnected" then
-            return nil, Definition.error(state)
-        end
-        if state ~= "Started" then
-            return nil, Definition.error("NotStarted")
-        end
-        if type(flushAfter) ~= "number" or not (flushAfter > 0 and flushAfter <= 0.1) then
-            return nil, Definition.error("InvalidOptions")
-        end
+        local problem = Queue.creationError(state, flushAfter)
+        if problem then return nil, problem end
         return Batch.create(batchOwner, nil, flushAfter, reusable)
     end
 
     local function createPacedBatcher(interval, options)
-        if state == "Destroyed" or state == "Disconnected" then
-            return nil, Definition.error(state)
-        end
-        if state ~= "Started" then
-            return nil, Definition.error("NotStarted")
-        end
+        local problem = Queue.creationError(state, interval)
+        if problem then return nil, problem end
         return PacedBatcher.create(batchOwner, interval, options)
     end
 
     local function createState(flushAfter)
-        if state == "Destroyed" or state == "Disconnected" then
-            return nil, Definition.error(state)
-        end
-        if state ~= "Started" then
-            return nil, Definition.error("NotStarted")
-        end
-        if type(flushAfter) ~= "number" or not (flushAfter > 0 and flushAfter <= 0.1) then
-            return nil, Definition.error("InvalidOptions")
-        end
+        local problem = Queue.creationError(state, flushAfter)
+        if problem then return nil, problem end
         return StateQueue.create(batchOwner, nil, flushAfter)
     end
 
     local events = {}
     local requests = {}
     for name, event in compiled.events do
-        local validate
-        if event.usesCodec and event.queue ~= nil then
-            validate = if event.direction == "ClientToServer"
-                then batchEvents[name].encode else queuedReceivers[event.id].decode
-        else
-            local mode = if event.usesCodec then
-                (if event.direction == "ClientToServer" then "encode" else "decode") else nil
-            validate = Frame.compile(if event.ordered then OrderedFrame.codecEvent(event) else event, mode)
-            validate = withTimestamp(event, validate)
-        end
+        local validate = codecs.validators[name]
         if event.direction == "ClientToServer" then
             if fixedTrafficBytes ~= nil then
                 fixedTrafficBytes[event.id] = ByteUnits.fixedNativeBytes(event)
@@ -1052,41 +645,12 @@ local function create(definition, options)
         end
     end
 
-    local function rememberInbound(guid, callId)
-        local cursor = inboundReplayCursor
-        inboundReplayGuids[cursor] = guid
-        inboundReplayCallIds[cursor] = callId
-        inboundReplayCursor = if cursor == 64 then 1 else cursor + 1
-    end
-
-    local function inboundReplayed(guid, callId)
-        local active = inboundActiveRequests[guid]
-        if active ~= nil and active[callId] ~= nil then return true end
-        for index = 1, #inboundReplayGuids do
-            if inboundReplayGuids[index] == guid and inboundReplayCallIds[index] == callId then return true end
-        end
-        return false
-    end
-
-    local function releaseInboundRequest(lease)
-        if not lease.active then return false end
-        local active = inboundActiveRequests[lease.sessionGuid]
-        if active == nil or active[lease.callId] ~= lease then return false end
-        lease.active = false
-        active[lease.callId] = nil
-        if next(active) == nil then inboundActiveRequests[lease.sessionGuid] = nil end
-        inboundRequestCount -= 1
-        local methodCount = inboundMethodCounts[lease.methodId] - 1
-        inboundMethodCounts[lease.methodId] = if methodCount == 0 then nil else methodCount
-        return true
-    end
-
-    local function sendInboundResponse(method, header, kind, body, references)
+    local function sendInboundResponse(method, header, kind, body, ...)
+        if kind == 3 or kind == 4 then count("handlerErrors", nil, method.id, "Reliable") end
         if state ~= "Started" or not checkTransport() then return end
-        local referenceCount = if references == nil then 0 else references.n
-        if body ~= nil and (typeof(body) ~= "buffer" or references == nil
-            or (referenceCount > 0
-                and not InstanceRefs.scopeArguments(nil, body, table.unpack(references, 1, referenceCount)))) then
+        local referenceCount = select("#", ...)
+        if body ~= nil and (typeof(body) ~= "buffer" or (referenceCount > 0
+            and not InstanceRefs.scopeArguments(nil, body, ...))) then
             count("invalidPayload", nil, method.id, "Reliable")
             return
         end
@@ -1097,182 +661,67 @@ local function create(definition, options)
             count("invalidPayload", nil, method.id, "Reliable")
             return
         end
-        local endpointBytes = (if body == nil then 0 else buffer.len(body))
-            + referenceCount * ByteUnits.REFERENCE_BYTES
-        if diagnosticsActive and diagnostics.traffic ~= nil then
-            Diagnostics.recordSubmitted(diagnostics, method.id, "Reliable", endpointBytes)
-        end
-        local ok
-        if referenceCount == 0 then
-            ok = pcall(remote.FireServer, remote, 0, packet)
-        else
-            ok = pcall(remote.FireServer, remote, 0, packet, table.unpack(references, 1, referenceCount))
-        end
+        local submittedBytes = Diagnostics.submitRpc(diagnostics, method.id, packet, referenceCount)
+        local ok = pcall(remote.FireServer, remote, 0, packet, ...)
         if ok then
-            count("sendHandoffs")
-            if diagnosticsActive and diagnostics.traffic ~= nil then
-                Diagnostics.recordSentSingle(diagnostics, method.id, "Reliable",
-                    buffer.len(packet) + referenceCount * ByteUnits.REFERENCE_BYTES,
-                    endpointBytes, 1, 1)
-            end
+            sentControl(packet, method.id, submittedBytes)
         else
             count("transportFailures", nil, method.id, "Reliable")
             if state == "Started" then checkTransport() end
         end
     end
 
-    local function refusalKindForError(code)
-        if code == "Busy" then return 6 end
-        if code == "NoListener" then return 7 end
-        if code == "EndpointRateLimited" then return 8 end
-        return nil
-    end
-
-    local function handleInboundRequest(delivery, method, header, packet, references)
-        if delivery ~= "Reliable" then
-            count("wrongChannel", nil, method.id, delivery)
-            return
-        end
-        if method.direction ~= "ServerToClient" or header.kind ~= 1 then
-            count("invalidEndpoint", nil, method.id, delivery)
-            return
-        end
-        if inboundReplayed(header.sessionGuid, header.callId) then
-            count("busy", nil, method.id, delivery)
-            return
-        end
-        if not header.referencesValid then
-            count("invalidPayload", nil, method.id, delivery)
+    local function handleInboundRequest(method, header, packet, ...)
+        local replayed, concurrent = RequestReceiver.inspect(inboundRequests, header)
+        if replayed then
+            count("busy", nil, method.id, "Reliable")
             return
         end
         local listener = inboundRequestListeners[method.id]
         local refusalCode
-        local reportReasonRecorded = false
         if listener == nil or not listener.active then
             refusalCode = "NoListener"
-            count("noListener", nil, method.id, delivery)
-            reportReasonRecorded = true
-        elseif (inboundMethodCounts[method.id] or 0) >= (method.concurrency or 1)
-            or inboundRequestCount >= 8 then
+            count("noListener", nil, method.id, "Reliable")
+        elseif concurrent >= (method.concurrency or 1) or inboundRequestCount >= 8 then
             refusalCode = "Busy"
-            count("busy", nil, method.id, delivery)
-            reportReasonRecorded = true
+            count("busy", nil, method.id, "Reliable")
         end
-
-        if refusalCode ~= nil and method.refusals ~= true then return end
-        if refusalCode ~= nil then
-            if inboundRefusalBucket == nil or not inboundRefusalBucket:take(rpcNow()) then return end
-        end
-        if references.n > 0
-            and not InstanceRefs.scopeArguments(nil, packet, table.unpack(references, 1, references.n)) then
-            count("invalidPayload", nil, method.id, delivery, not reportReasonRecorded)
+        if refusalCode ~= nil and (method.refusals ~= true or not inboundRefusalBucket:take(rpcNow())) then return end
+        if select("#", ...) > 0 and not InstanceRefs.scopeArguments(nil, packet, ...) then
+            count("invalidPayload", nil, method.id, "Reliable", refusalCode == nil)
             return
         end
         local request = requestRuntimes[method.id]
-        local body = RpcFrame.readBody(packet, header, method.request.minimumEncodedBytes,
-            method.request.maximumEncodedBytes, method.request.maximumAdmissionBytes,
-            method.request.maximumReferences, references.n)
-        if body == nil then
-            count("invalidPayload", nil, method.id, delivery, not reportReasonRecorded)
+        local decoded = RequestReceiver.decode(method.request, request.decodeRequest, packet, header, ...)
+        if decoded == nil then
+            count("invalidPayload", nil, method.id, "Reliable", refusalCode == nil)
             return
         end
-        local decoded = table.pack(request.decodeRequest(body, table.unpack(references, 1, references.n)))
-        if decoded[1] ~= true then
-            count("invalidPayload", nil, method.id, delivery, not reportReasonRecorded)
-            return
-        end
-        validatedTraffic(method.id, delivery, buffer.len(body)
-            + references.n * ByteUnits.REFERENCE_BYTES)
+        validatedTraffic(method.id, "Reliable", header.admissionBytes or header.bodyBytes)
+        RequestReceiver.remember(inboundRequests, header, refusalCode == nil)
         if refusalCode ~= nil then
-            rememberInbound(header.sessionGuid, header.callId)
-            sendInboundResponse(method, header, refusalKindForError(refusalCode), nil, nil)
+            sendInboundResponse(method, header, PendingRequests.refusalKind(refusalCode))
             return
         end
 
-        local lease = {
-            active = true,
-            callId = header.callId,
-            methodId = method.id,
-            sessionGuid = header.sessionGuid,
-        }
-        local active = inboundActiveRequests[header.sessionGuid]
-        if active == nil then
-            active = {}
-            inboundActiveRequests[header.sessionGuid] = active
-        end
-        active[header.callId] = lease
         inboundRequestCount += 1
-        inboundMethodCounts[method.id] = (inboundMethodCounts[method.id] or 0) + 1
-        rememberInbound(header.sessionGuid, header.callId)
-
         count("dispatched")
         local invocation = table.pack(pcall(listener.handler, table.unpack(decoded, 2, decoded.n)))
-        if state ~= "Started" or not lease.active then
-            releaseInboundRequest(lease)
-            return
+        if state == "Started" then
+            sendInboundResponse(method, header, RequestReceiver.response(request.encodeResponse, invocation))
         end
-        local kind, body, referencesOut
-        if not invocation[1] then
-            count("handlerErrors", nil, method.id, delivery)
-            kind = 3
-        elseif invocation.n ~= 2 then
-            count("handlerErrors", nil, method.id, delivery)
-            kind = 4
-        else
-            local encoded = table.pack(request.encodeResponse(invocation[2]))
-            if encoded[1] == true then
-                kind, body = 2, encoded[2]
-                local referenceCount = encoded.n - 2
-                referencesOut = if referenceCount == 0 then EMPTY_REFERENCES else table.create(referenceCount)
-                if referenceCount > 0 then
-                    referencesOut.n = referenceCount
-                    for index = 1, referenceCount do referencesOut[index] = encoded[index + 2] end
-                end
-            else
-                count("handlerErrors", nil, method.id, delivery)
-                kind = 4
-            end
-        end
-        sendInboundResponse(method, header, kind, body, referencesOut)
-        releaseInboundRequest(lease)
+        if RequestReceiver.release(inboundRequests, header) then inboundRequestCount -= 1 end
     end
 
     for name, method in compiled.requests do
-        local direction = method.direction or "ClientToServer"
-        local version = method.envelopeVersion or 1
-        local requestRuntime = if direction == "ServerToClient" then {
-            decodeRequest = Frame.compile(method.request, "decode"),
-            encodeResponse = Frame.compile(method.response, "encode"),
-        } else {
-            encodeRequest = Frame.compile(method.request, "encode"),
-            decodeResponse = Frame.compile(method.response, "decode"),
-        }
-        requestRuntimes[method.id] = requestRuntime
-        if direction == "ServerToClient" then
-            if inboundReplayGuids == nil then
-                inboundReplayGuids, inboundReplayCallIds = table.create(64), table.create(64)
-            end
-            if method.refusals == true and inboundRefusalBucket == nil then
-                inboundRefusalBucket = TokenBucket.new(8, 8)
-            end
+        local requestRuntime = requestRuntimes[method.id]
+        if requestRuntime.decodeRequest ~= nil then
             requests[name] = table.freeze({
                 Connect = function(_, handler)
                     if state == "Destroyed" or state == "Disconnected" then
                         return nil, Definition.error(state)
                     end
-                    if type(handler) ~= "function" then return nil, Definition.error("InvalidHandler") end
-                    if inboundRequestListeners[method.id] ~= nil then
-                        return nil, Definition.error("AlreadyConnected")
-                    end
-                    local listener = { active = true, handler = handler }
-                    inboundRequestListeners[method.id] = listener
-                    return table.freeze({ Disconnect = function()
-                        if inboundRequestListeners[method.id] == listener then
-                            listener.active = false
-                            listener.handler = nil
-                            inboundRequestListeners[method.id] = nil
-                        end
-                    end }), nil
+                    return RequestReceiver.connect(inboundRequestListeners, method.id, handler)
                 end,
             })
         else
@@ -1282,77 +731,33 @@ local function create(definition, options)
                         return nil, Definition.error(state)
                     end
                     if state ~= "Started" then return nil, Definition.error("NotStarted") end
-                    if type(timeoutSeconds) ~= "number" or not (timeoutSeconds > 0 and timeoutSeconds <= 60) then
-                        return nil, Definition.error("InvalidOptions")
-                    end
-                    if pendingCount >= 8 or (pendingMethodCounts[method.id] or 0) >= (method.concurrency or 1) then
-                        return nil, Definition.error("RequestLimit")
-                    end
-                    if callIdCounter >= MAXIMUM_CALL_ID then
-                        return nil, Definition.error("RequestIdExhausted")
-                    end
+                    local callId, issue = PendingRequests.nextId(pendingCalls, method, timeoutSeconds, callIdCounter)
+                    if callId == nil then return nil, issue end
                     if not checkTransport() then return nil, Definition.error("Disconnected") end
-                    local encoded = table.pack(requestRuntime.encodeRequest(...))
-                    if encoded[1] ~= true then return nil, Definition.error("InvalidPayload") end
-                    local encodedBody = encoded[2]
-                    local referenceCount = encoded.n - 2
-                    if buffer.len(encodedBody) + referenceCount * RpcFrame.REFERENCE_BYTES
-                        > (method.request.maximumAdmissionBytes or 8_148)
-                        or not InstanceRefs.scopeArguments(nil, encodedBody,
-                            table.unpack(encoded, 3, encoded.n)) then
-                        return nil, Definition.error("InvalidPayload")
-                    end
-                    local callId = callIdCounter + 1
-                    local packet = RpcFrame.wrap(1, method.id, callId, rpcSessionGuid, encodedBody,
-                        false, version, referenceCount)
+                    local packet, encoded = PendingRequests.encode(method,
+                        requestRuntime.encodeRequest, callId, rpcSessionGuid, nil, ...)
                     if packet == nil then return nil, Definition.error("InvalidPayload") end
-                    local endpointBytes = buffer.len(encodedBody)
-                        + referenceCount * ByteUnits.REFERENCE_BYTES
-                    local deadline = rpcNow() + timeoutSeconds
                     callIdCounter = callId
-                    local record = {
-                        callId = callId,
-                        methodId = method.id,
-                        deadline = deadline,
-                        readClock = rpcNow,
-                        decodeResponse = requestRuntime.decodeResponse,
-                        settled = false,
-                        result = nil,
-                        timer = nil,
-                        waiterToken = nil,
-                        waiterThread = nil,
-                    }
-                    pendingById[callId] = record
-                    pendingMethodCounts[method.id] = (pendingMethodCounts[method.id] or 0) + 1
-                    pendingCount += 1
-                    record.settle = settlePending
-                    PendingRequests.arm(record)
+                    local record = PendingRequests.register(pendingCalls, callId, method.id, rpcSessionGuid,
+                        timeoutSeconds, requestRuntime.decodeResponse)
                     if state ~= "Started" or not checkTransport() then
-                        settlePending(record, PendingRequests.failure("Disconnected"))
+                        PendingRequests.fail(record, "Disconnected")
                         return nil, Definition.error("Disconnected")
                     end
-                    if referenceCount > 0 and not InstanceRefs.scopeArguments(nil, encodedBody,
-                        table.unpack(encoded, 3, encoded.n)) then
-                        settlePending(record, PendingRequests.failure("InvalidPayload"))
+                    if encoded.n > 2 and not InstanceRefs.scopeArguments(nil, table.unpack(encoded, 2, encoded.n)) then
+                        PendingRequests.fail(record, "InvalidPayload")
                         return nil, Definition.error("InvalidPayload")
                     end
-                    if diagnosticsActive and diagnostics.traffic ~= nil then
-                        Diagnostics.recordSubmitted(diagnostics, method.id, "Reliable", endpointBytes)
-                    end
+                    local submittedBytes = Diagnostics.submitRpc(diagnostics, method.id, packet, encoded.n - 2)
                     local ok = pcall(remote.FireServer, remote, 0, packet,
                         table.unpack(encoded, 3, encoded.n))
                     if not ok then
                         count("transportFailures", nil, method.id, "Reliable")
-                        settlePending(record, PendingRequests.failure("TransportFailure"))
+                        PendingRequests.fail(record, "TransportFailure")
                         if state == "Started" then checkTransport() end
                         return nil, Definition.error("TransportFailure")
                     end
-                    count("sendHandoffs")
-                    if diagnosticsActive and diagnostics.traffic ~= nil then
-                        Diagnostics.recordSentSingle(diagnostics, method.id, "Reliable",
-                            buffer.len(packet) + referenceCount * ByteUnits.REFERENCE_BYTES,
-                            endpointBytes, 1, 1)
-                    end
+                    sentControl(packet, method.id, submittedBytes)
                     return PendingRequests.handle(record), nil
                 end,
             })
@@ -1375,7 +780,7 @@ local function create(definition, options)
             count("invalidEndpoint", nil, nil, delivery)
             return
         end
-        observedMethod(method.id, delivery, header)
+        Diagnostics.observeMethod(diagnostics, method.id, delivery, header)
         if (header.envelopeVersion or 1) ~= (method.envelopeVersion or 1) then
             count("invalidPayload", nil, method.id, delivery)
             return
@@ -1390,95 +795,19 @@ local function create(definition, options)
                 count("invalidPayload", nil, method.id, delivery)
                 return
             end
-            local references = if sidecarCount == 0 then EMPTY_REFERENCES else table.pack(...)
-            handleInboundRequest(delivery, method, header, packet, references)
+            handleInboundRequest(method, header, packet, ...)
             return
         end
         if direction ~= "ClientToServer" then
             count("invalidEndpoint", nil, method.id, delivery)
             return
         end
-        if rpcSessionGuid == nil or header.sessionGuid ~= rpcSessionGuid then
+        local record = PendingRequests.match(pendingCalls, header)
+        if record == nil then
             count("invalidEndpoint", nil, method.id, delivery)
             return
         end
-        local record = pendingById[header.callId]
-        if record == nil or record.methodId ~= header.methodId then
-            count("invalidEndpoint", nil, method.id, delivery)
-            return
-        end
-        if rpcNow() >= record.deadline then
-            record:settle(PendingRequests.failure("RequestTimeout"))
-            return
-        end
-        if header.referencesValid == false then
-            count("invalidPayload", nil, method.id, delivery)
-            if header.envelopeVersion == 2 then
-                record:settle(PendingRequests.failure("InvalidResponse"))
-            end
-            return
-        end
-        if header.kind == 3 then
-            validatedTraffic(method.id, delivery, 0)
-            record:settle(PendingRequests.failure("HandlerFailure"))
-            return
-        elseif header.kind == 4 then
-            validatedTraffic(method.id, delivery, 0)
-            record:settle(PendingRequests.failure("InvalidResponse"))
-            return
-        elseif header.kind == 5 then
-            validatedTraffic(method.id, delivery, 0)
-            record:settle(PendingRequests.failure("OutboundRateLimited"))
-            return
-        elseif header.kind == 6 or header.kind == 7 or header.kind == 8 then
-            if method.refusals ~= true then
-                count("invalidPayload", nil, method.id, delivery)
-                return
-            end
-            validatedTraffic(method.id, delivery, 0)
-            record:settle(PendingRequests.failure(if header.kind == 6 then "Busy"
-                elseif header.kind == 7 then "NoListener" else "EndpointRateLimited"))
-            return
-        elseif header.kind ~= 2 then
-            count("invalidPayload", nil, method.id, delivery)
-            return
-        end
-        local references = if sidecarCount == 0 then EMPTY_REFERENCES else table.pack(...)
-        if sidecarCount > 0
-            and not InstanceRefs.scopeArguments(nil, packet, table.unpack(references, 1, references.n)) then
-            count("invalidPayload", nil, method.id, delivery)
-            if header.envelopeVersion == 2 then
-                record:settle(PendingRequests.failure("InvalidResponse"))
-            end
-            return
-        end
-        local response = method.response
-        local body = RpcFrame.readBody(packet, header, response.minimumEncodedBytes,
-            response.maximumEncodedBytes, response.maximumAdmissionBytes, response.maximumReferences,
-            references.n)
-        if body == nil then
-            count("invalidPayload", nil, method.id, delivery)
-            if header.envelopeVersion == 2 then
-                record:settle(PendingRequests.failure("InvalidResponse"))
-            end
-            return
-        end
-        local valid, value = record.decodeResponse(body,
-            table.unpack(references, 1, references.n))
-        if valid ~= true then
-            count("invalidPayload", nil, method.id, delivery)
-            if header.envelopeVersion == 2 then
-                record:settle(PendingRequests.failure("InvalidResponse"))
-            end
-            return
-        end
-        validatedTraffic(method.id, delivery, buffer.len(body)
-            + references.n * ByteUnits.REFERENCE_BYTES)
-        if rpcNow() >= record.deadline then
-            record:settle(PendingRequests.failure("RequestTimeout"))
-            return
-        end
-        record:settle(table.freeze({ ok = true, value = value }))
+        PendingRequests.receiveResponse(record, method, header, packet, nil, count, validatedTraffic, ...)
     end
 
     local function dispatch(receiver, eventCounters, endpointId, delivery, contentBytes, valid, ...)
@@ -1494,6 +823,7 @@ local function create(definition, options)
             receiver.connection = nil
             receiver.once = false
             updateReadinessListener(receiver.id, false)
+            if state ~= "Started" then return end
         end
         count("dispatched", eventCounters)
         local ok = pcall(handler, ...)
@@ -1505,7 +835,9 @@ local function create(definition, options)
 
     local function receive(delivery, endpointId, ...)
         if state == "Starting" then
-            if endpointId == 0 then observedTraffic(delivery, endpointId, ...) end
+            if endpointId == 0 then
+                Diagnostics.observePacket(diagnostics, compiled, delivery, endpointId, ...)
+            end
             if endpointId == 0 and compiled.hasOrderedClientToServer and transportValid() then
                 receiveEndpointZero(delivery, ...)
             end
@@ -1515,14 +847,14 @@ local function create(definition, options)
             return
         end
         count("received")
-        local observedBytes = observedTraffic(delivery, endpointId, ...)
+        local observedBytes = Diagnostics.observePacket(diagnostics, compiled, delivery, endpointId, ...)
         if endpointId == 0 then
             receiveEndpointZero(delivery, ...)
             return
         end
         local event = Frame.resolve(compiled, "ServerToClient", endpointId)
         if event == nil then
-            count("invalidEndpoint", nil, knownEndpointId(endpointId), delivery)
+            count("invalidEndpoint", nil, Diagnostics.knownEndpointId(compiled, endpointId), delivery)
             return
         end
         local eventCounters = diagnostics.byId[event.id]
@@ -1540,36 +872,15 @@ local function create(definition, options)
             return
         end
         if event.ordered then
-            local argumentCount = select("#", ...)
-            if argumentCount < 1 or argumentCount > InstanceRefs.MAXIMUM_REFERENCES + 1 then
-                count("invalidPayload", eventCounters, event.id, delivery)
+            local values, sequence, reason = OrderedFrame.read(event, endpointId, 0,
+                orderedReceiveHighWater[event.id], receiver.validate, ...)
+            if values == nil then
+                count(reason, eventCounters, event.id, delivery)
                 return
             end
-            local packet = select(1, ...)
-            local references = if argumentCount > 1 then table.pack(select(2, ...)) else nil
-            local header = OrderedFrame.peek(event, endpointId, packet, references)
-            if header == nil then
-                count("invalidPayload", eventCounters, event.id, delivery)
-                return
-            end
-            if header.generation ~= 0 then
-                count("stale", eventCounters, event.id, delivery)
-                return
-            end
-            local previous = orderedReceiveHighWater[event.id]
-            local difference = if previous == nil then 1 else (header.sequence - previous) % MAXIMUM_ORDERED_COUNTER
-            if previous ~= nil and (difference == 0 or difference >= MAXIMUM_ORDERED_COUNTER / 2) then
-                count("stale", eventCounters, event.id, delivery)
-                return
-            end
-            local values = table.pack(OrderedFrame.decode(event, packet, header, receiver.validate, references))
-            if values[1] ~= true then
-                count("invalidPayload", eventCounters, event.id, delivery)
-                return
-            end
-            orderedReceiveHighWater[event.id] = header.sequence
+            orderedReceiveHighWater[event.id] = sequence
             dispatch(receiver, eventCounters, event.id, delivery,
-                if observedBytes == nil then nil else observedBytes - 8,
+                if observedBytes == nil then nil else observedBytes - OrderedFrame.OVERHEAD_BYTES,
                 table.unpack(values, 1, values.n))
             return
         end
@@ -1583,111 +894,70 @@ local function create(definition, options)
         if state == "Starting" or state == "Started" then
             return false, Definition.error("AlreadyStarted")
         end
-        if activeSessions[rootName] ~= nil then
+        local conflict = Ownership.claim(activeSessions, rootName, identity)
+        if conflict ~= nil then
             stop("Destroyed")
             if not explicitlyDestroyed then
-                diagnostics.lastStartFailure = Diagnostics.startFailure("Root", "AlreadyStarted", nil)
+                diagnostics.lastStartFailure = Diagnostics.startFailure("Root", conflict, nil)
             end
-            return false, Definition.error("AlreadyStarted")
-        end
-        if isNamedNamespace and activeNamedSessions() >= MAXIMUM_NAMED_SESSIONS then
-            stop("Destroyed")
-            if not explicitlyDestroyed then
-                diagnostics.lastStartFailure = Diagnostics.startFailure("Root", "RemoteOwnershipConflict", nil)
-            end
-            return false, Definition.error("RemoteOwnershipConflict")
+            return false, Definition.error(conflict)
         end
         state = "Starting"
         diagnostics.lastStartFailure = nil
-        activeSessions[rootName] = identity
         local token = {}
         attempt = token
         local deadline = os.clock() + timeout
-        local failureStage: Diagnostics.ClientStartFailureStage = "Root"
-        local mismatch: Diagnostics.DescriptorMismatch? = nil
+        local failureStage: index<StartFailure, "stage"> = "Root"
+        local mismatch: index<StartFailure, "descriptorMismatch"> = nil
 
-        local function waitForOrderedInitialization(pending)
-            if pending.generation ~= nil then
-                return if os.clock() < deadline then nil else "StartupTimeout"
-            end
+        local function waitForStartup(subscribe)
+            if attempt ~= token then return nil, "Destroyed" end
             local remaining = deadline - os.clock()
-            if remaining <= 0 then return "StartupTimeout" end
+            if remaining <= 0 then return nil, "StartupTimeout" end
             local thread = coroutine.running()
-            local timer = nil
+            local unsubscribe, timer, result
             local finished, waiting = false, false
-            local function finish(code)
+            local function finish(value)
                 if finished then return end
-                finished = true
-                pending.finish = nil
+                finished, result = true, value
                 cancelWait = nil
-                if timer ~= nil then
-                    task.cancel(timer)
-                    timer = nil
-                end
-                pending.waitError = code
+                if unsubscribe then unsubscribe() end
+                if timer then task.cancel(timer) end
                 if waiting then task.defer(thread) end
             end
-            pending.finish = finish
-            cancelWait = function() finish("Destroyed") end
-            timer = task.delay(remaining, function()
-                timer = nil
-                finish("StartupTimeout")
-            end)
-            if pending.generation ~= nil then finish(nil) end
-            if not finished then
-                waiting = true
-                coroutine.yield()
-            end
-            if attempt ~= pending.attempt then return "Destroyed" end
-            return pending.waitError
-        end
-
-        local function discover(parent, name, className)
-            if attempt ~= token then
-                return nil, "Destroyed"
-            end
-            local child = parent:FindFirstChild(name)
-            if child == nil then
-                local remaining = deadline - os.clock()
-                if remaining <= 0 then
-                    return nil, "StartupTimeout"
-                end
-                local thread = coroutine.running()
-                local connection, timer = nil, nil
-                local finished, waiting = false, false
-                local function finish(found)
-                    if finished then return end
-                    finished = true
-                    cancelWait = nil
-                    if connection then connection:Disconnect() end
-                    if timer then
-                        task.cancel(timer)
-                        timer = nil
-                    end
-                    child = found
-                    if waiting then task.defer(thread) end
-                end
-                cancelWait = finish
-                connection = parent.ChildAdded:Connect(function(added)
-                    if added.Name == name then finish(added) end
-                end)
+            cancelWait = finish
+            local current
+            unsubscribe, current = subscribe(finish)
+            if finished then
+                unsubscribe()
+            elseif current ~= nil then
+                finish(current)
+            else
                 timer = task.delay(remaining, function()
                     timer = nil
                     finish(nil)
                 end)
-                -- Subscribe before rechecking so an arriving child cannot be missed.
-                local found = parent:FindFirstChild(name)
-                if found then finish(found) end
-                if not finished then
-                    waiting = true
-                    coroutine.yield()
-                end
-                if attempt ~= token then
-                    return nil, "Destroyed"
-                end
+                waiting = true
+                coroutine.yield()
             end
+            if attempt ~= token then return nil, "Destroyed" end
+            if result == nil then return nil, "StartupTimeout" end
+            return result, nil
+        end
+
+        local function discover(parent, name, className)
+            if attempt ~= token then return nil, "Destroyed" end
+            local child = parent:FindFirstChild(name)
             if child == nil then
-                return nil, "StartupTimeout"
+                local code
+                child, code = waitForStartup(function(finish)
+                    local connection = parent.ChildAdded:Connect(function(added)
+                        if added.Name == name then finish(added) end
+                    end)
+                    -- Subscribe before rechecking so an arriving child cannot be missed.
+                    return function() connection:Disconnect() end, parent:FindFirstChild(name)
+                end)
+                if code then return nil, code end
             end
             if child.ClassName ~= className or child.Name ~= name or child.Parent ~= parent then
                 return nil, "RemoteOwnershipConflict"
@@ -1767,24 +1037,13 @@ local function create(definition, options)
                     receive("Unreliable", endpointId, ...)
                 end)
             end
-            observe(root.ChildAdded, lost)
-            observe(root.ChildRemoved, lost)
-            local ownedInstances = { root, descriptor, remote }
-            if unreliableRemote ~= nil then
-                table.insert(ownedInstances, unreliableRemote)
+            local function ancestryChanged(child, parent)
+                if (child == root and parent ~= storage)
+                    or ((child == descriptor or child == remote or child == unreliableRemote) and parent ~= root) then
+                    lost()
+                end
             end
-            for _, instance in ownedInstances do
-                observe(instance.AncestryChanged, function(child, parent)
-                    if state == "Started" and ((child == root and parent ~= storage)
-                        or ((child == descriptor or child == remote or child == unreliableRemote)
-                            and parent ~= root)) then
-                        lost()
-                    end
-                end)
-                observe(instance:GetPropertyChangedSignal("Name"), lost)
-                observe(instance.Destroying, lost)
-            end
-            observe(descriptor:GetPropertyChangedSignal("Value"), lost)
+            Ownership.observeTransport(connections, root, descriptor, remote, unreliableRemote, lost, ancestryChanged)
             if attempt ~= token then
                 return "Destroyed"
             end
@@ -1795,13 +1054,7 @@ local function create(definition, options)
                 return "StartupTimeout"
             end
             if next(compiled.requests) ~= nil or readinessCompiled ~= nil then
-                local guidOk, guid = pcall(function()
-                    return game:GetService("HttpService"):GenerateGUID(false)
-                end)
-                if not guidOk then
-                    return "TransportFailure"
-                end
-                rpcSessionGuid = canonicalGuid(guid)
+                rpcSessionGuid = SessionGuid.generate(game)
                 if rpcSessionGuid == nil then
                     return "TransportFailure"
                 end
@@ -1814,13 +1067,7 @@ local function create(definition, options)
             end
             if compiled.hasOrderedClientToServer then
                 failureStage = "OrderedInitialization"
-                local guidOk, guid = pcall(function()
-                    return game:GetService("HttpService"):GenerateGUID(false)
-                end)
-                if not guidOk then
-                    return "TransportFailure"
-                end
-                local clientGuid = canonicalGuid(guid)
+                local clientGuid = SessionGuid.generate(game)
                 if clientGuid == nil then
                     return "TransportFailure"
                 end
@@ -1836,16 +1083,14 @@ local function create(definition, options)
                     count("transportFailures", nil, nil, "Reliable")
                     return "TransportFailure"
                 end
-                count("sendHandoffs")
-                sentControl("Reliable", hello)
-                code = waitForOrderedInitialization(pending)
-                if code ~= nil then
-                    return code
-                end
-                if attempt ~= token then
-                    return "Destroyed"
-                end
-                orderedGeneration = pending.generation
+                sentControl(hello)
+                local generation
+                generation, code = waitForStartup(function(finish)
+                    pending.finish = finish
+                    return function() pending.finish = nil end, pending.generation
+                end)
+                if code then return code end
+                orderedGeneration = generation
                 orderedInitAttempt = nil
                 if not transportValid() or not uniqueRoot() or not uniqueMarker() then
                     return "RemoteOwnershipConflict"

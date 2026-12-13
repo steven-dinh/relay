@@ -3,24 +3,15 @@
 local fs = require("@lune/fs")
 local serde = require("@lune/serde")
 
+local ProfileSource = require("./ProfileSource")
+
 local M = {}
 
-local RELAY_CALLBACK = [[function(endpointId, ...)
-                receive("Reliable", endpointId, ...)
-            end]]
-local RELAY_BINDING = "observe(remote.OnClientEvent, " .. RELAY_CALLBACK .. ")"
-local RELAY_SERVER_CALLBACK = [[function(player, endpointId, ...)
-                receive("Reliable", player, endpointId, ...)
-            end]]
-local RELAY_SERVER_BINDING = "remote.OnServerEvent:Connect(" .. RELAY_SERVER_CALLBACK .. ")"
-local NATIVE_BINDING = "child.OnClientEvent:Connect(deliverClient)"
-local NATIVE_SERVER_BINDING = "remote.OnServerEvent:Connect(deliverServer)"
-local RELAY_SEND_CALL = "return sendValidated(event, validate(...))"
-local RELAY_SERVER_DISPATCH = "dispatch(entry, event, listener, player, eventCounters, observedBytes, listener.validate(...))"
 local PROFILE_REQUIRE = 'local CallbackTiming = require(game:GetService("ReplicatedStorage"):WaitForChild("RelayBenchmark"):WaitForChild("Quick"):WaitForChild("CallbackTiming"))\n'
+local TRANSPORT_PROBES = { descriptor = true, names = true, identity = true, empty = true }
 
 local function slash(path: string): string
-	return string.gsub(path, "\\", "/")
+	return (string.gsub(path, "\\", "/"))
 end
 
 local function join(left: string, right: string): string
@@ -29,17 +20,6 @@ local function join(left: string, right: string): string
 	local separator = if string.find(left, "\\", 1, true) ~= nil then "\\" else "/"
 	right = string.gsub(right, "[\\/]", separator)
 	return left .. separator .. right
-end
-
-local function replaceExactly(source: string, needle: string, replacement: string, label: string): string
-	local start, finish = string.find(source, needle, 1, true)
-	assert(start ~= nil, `missing {label} binding`)
-	assert(string.find(source, needle, finish + 1, true) == nil, `ambiguous {label} binding`)
-	return string.sub(source, 1, start - 1) .. replacement .. string.sub(source, finish + 1)
-end
-
-local function addRequire(source: string, anchor: string, label: string): string
-	return replaceExactly(source, anchor, anchor .. PROFILE_REQUIRE, label .. " require anchor")
 end
 
 local function fileRecord(original: string, generated: string): any
@@ -52,45 +32,126 @@ local function fileRecord(original: string, generated: string): any
 	}
 end
 
-function M.instrumentRelaySource(source: string, stageMarkers: boolean?): string
-	local result = addRequire(source,
-		'local Frame = require(if script then script.Parent.internal.Frame else "./internal/Frame")\n', "Relay ClientSession")
-	result = replaceExactly(result, RELAY_BINDING,
-		'observe(remote.OnClientEvent, CallbackTiming.wrap("relay-reliable", ' .. RELAY_CALLBACK .. '))', "Relay ClientSession")
-	if stageMarkers == true then
-		result = replaceExactly(result, RELAY_SEND_CALL,
-			'return CallbackTiming.scope("send.handoff", sendValidated, event, CallbackTiming.scope("send.validate-encode", validate, ...))',
-			"Relay ClientSession send stages")
+type Source = typeof(ProfileSource.open(""))
+
+local function wrapCallback(code: Source, owner: string, selector: string, adapter: string, target: string?): string
+	local first, last = code.find(selector)
+	local open = if code.tokens[last].text == "," then first + 1 else last
+	local close = code.tokens[open].pair
+	local start, finish = code.functionRange("local function " .. owner .. "(")
+	assert(first > start and close < finish, `callback outside {owner}`)
+	local callback = last + 1
+	if target then
+		assert(callback == close - 1 and code.tokens[callback].text == target, "unexpected native callback")
+	else
+		assert(code.tokens[callback].text == "function", "expected an inline Relay callback")
+		local _, callbackEnd = code.functionRange(callback)
+		assert(callbackEnd == close - 1, "Relay callback must be the final argument")
+		code.find('receive("Reliable",', callback, close - 1)
 	end
-	return result
+	code.replace(callback, close - 1, `CallbackTiming.wrap("{adapter}", {code.read(callback, close - 1)})`)
+	return code.read(first, close)
 end
 
-function M.instrumentNativeSource(source: string): string
-	local result = addRequire(source, "local Players = game:GetService(\"Players\")\n", "native adapter")
-	result = replaceExactly(result, NATIVE_BINDING,
-		'child.OnClientEvent:Connect(CallbackTiming.wrap("native-reliable", deliverClient))', "native adapter")
-	return replaceExactly(result, NATIVE_SERVER_BINDING,
-		'remote.OnServerEvent:Connect(CallbackTiming.wrap("native-reliable", deliverServer))', "native server adapter")
+-- Replace only the callee and opening parenthesis. The actual argument list stays in the snapshot.
+local function scope(code: Source, stage: string, first: number, open: number)
+	code.replace(first, open, `CallbackTiming.scope("{stage}", {code.read(first, open - 1)}, `)
 end
 
-function M.instrumentRelayServerSource(source: string, stageMarkers: boolean?): string
-	local result = addRequire(source,
-		'local Frame = require(if script then script.Parent.internal.Frame else "./internal/Frame")\n', "Relay ServerSession")
-	result = replaceExactly(result, RELAY_SERVER_BINDING,
-		'remote.OnServerEvent:Connect(CallbackTiming.wrap("relay-reliable", ' .. RELAY_SERVER_CALLBACK .. '))', "Relay ServerSession")
-	if stageMarkers == true then
-		result = replaceExactly(result, RELAY_SERVER_DISPATCH,
-			'CallbackTiming.scope("receive.dispatch", dispatch, entry, event, listener, player, eventCounters, observedBytes, CallbackTiming.scope("receive.validate-decode", listener.validate, ...))',
-			"Relay ServerSession receive stages")
+local function scopeValidated(code: Source, owner: string, callee: string, validation: string, outer: string, inner: string)
+	local first, last = code.functionRange(owner)
+	local comma, open = code.find(", " .. validation .. "(", first, last)
+	local close = code.tokens[open].pair + 1
+	assert(code.tokens[close].text == ")", `{inner} must supply the final arguments`)
+	local parent = code.tokens[close].pair
+	assert(parent > first + 1 and code.tokens[parent - 1].text == callee
+		and code.tokens[parent - 2].text ~= "." and code.tokens[parent - 2].text ~= ":", `unexpected {outer} call`)
+	scope(code, inner, comma + 1, open)
+	scope(code, outer, parent - 1, parent)
+end
+
+local function instrumentTransportProbe(code: Source, probe: string)
+	assert(TRANSPORT_PROBES[probe] == true, "unsupported transport probe")
+	local first, last = code.functionRange("local function transportValid(checkDefinition)")
+	local signature = code.tokens[first + 3].pair
+	local checkStart, checkEnd = code.functionRange("local function checkTransport()")
+	local check = code.tokens[checkStart + 3].pair
+	local _, call = code.find("pcall(transportValid)", checkStart, checkEnd)
+	code.replace(signature, signature, ", transportProbe)")
+	code.replace(check, check, "transportProbe)")
+	code.replace(call, call, ", nil, transportProbe)")
+
+	local helper = "transportProbe" .. string.upper(string.sub(probe, 1, 1)) .. string.sub(probe, 2)
+	local argument = if probe == "identity" then "children" else ""
+	local invocation = `CallbackTiming.scope("transport.{probe}", {helper}{if argument == "" then "" else ", children"})`
+	local body = ""
+	if probe == "empty" then
+		local _, after = code.find("root:GetChildren()", first, last)
+		code.replace(after, after, `)\n        if transportProbe then {invocation} end`)
+	else
+		local start, finish
+		if probe == "descriptor" then
+			local _, condition = code.find("(checkDefinition ~= false and", first, last)
+			start, finish = code.find("descriptor.Value ~= compiled.descriptor", condition, last)
+			assert(start == condition + 1 and code.tokens[finish + 1].text == ")", "unexpected descriptor guard")
+		elseif probe == "names" then
+			start, finish = code.find('descriptor.Name ~= "Definition" or remote.Name ~= "Reliable"', first, last)
+			assert(code.tokens[start - 1].text == "or" and code.tokens[finish + 1].text == "or", "unexpected name guard")
+		else
+			local _, group = code.find("#children == 2 and (", first, last)
+			start, finish = group, code.tokens[group].pair
+			local operands = { children = true, remote = true, descriptor = true, ["and"] = true, ["or"] = true }
+			for index = start, finish do
+				local token = code.tokens[index].text
+				assert(operands[token] or string.match(token, "^[12%[%]=()]$"), "unexpected identity operand")
+			end
+		end
+		local expression = code.read(start, finish)
+		body = `        return {expression}\n`
+		code.replace(start, finish, `(if transportProbe then {invocation} else {expression})`)
 	end
-	return result
+	code.replace(first, first, `local function {helper}({argument})\n{body}    end\n\n    local`)
+end
+
+function M.instrumentRelaySource(source: string, stageMarkers: boolean?, transportProbe: string?): (string, string)
+	assert(transportProbe == nil or stageMarkers == true, "transport probes require CPU stage markers")
+	local code = ProfileSource.open(source)
+	local binding = wrapCallback(code, "start", "observe(remote.OnClientEvent,", "relay-reliable")
+	if stageMarkers then
+		scopeValidated(code, "Send = function(", "sendValidated", "validate", "send.handoff", "send.validate-encode")
+		local first, last = code.functionRange("local function sendValidated(")
+		local assignment = code.find("local ok = pcall(fire, event, ...)", first, last)
+		local check, close = code.find("if not checkTransport() then", first, assignment - 1)
+		code.replace(check + 2, close - 1, 'CallbackTiming.scope("send.check-transport", checkTransport'
+			.. (if transportProbe then ", true)" else ")"))
+		scope(code, "send.fire-server", assignment + 3, assignment + 4)
+	end
+	if transportProbe then instrumentTransportProbe(code, transportProbe) end
+	return code.render(PROFILE_REQUIRE), binding
+end
+
+function M.instrumentNativeSource(source: string): (string, string, string)
+	local code = ProfileSource.open(source)
+	local client = wrapCallback(code, "observeChild", "child.OnClientEvent:Connect(", "native-reliable", "deliverClient")
+	local server = wrapCallback(code, "setup", "remote.OnServerEvent:Connect(", "native-reliable", "deliverServer")
+	return code.render(PROFILE_REQUIRE), client, server
+end
+
+function M.instrumentRelayServerSource(source: string, stageMarkers: boolean?): (string, string)
+	local code = ProfileSource.open(source)
+	local binding = wrapCallback(code, "start", "remote.OnServerEvent:Connect(", "relay-reliable")
+	if stageMarkers then
+		scopeValidated(code, "local function receive(", "dispatch", "listener.validate", "receive.dispatch", "receive.validate-decode")
+	end
+	return code.render(PROFILE_REQUIRE), binding
 end
 
 local function copyTree(source: string, destination: string, transform: ((string, string) -> string)?, records: any, prefix: string)
 	assert(fs.isDir(source), `missing source directory: {source}`)
 	assert(not fs.isDir(destination) and not fs.isFile(destination), `profile output already exists: {destination}`)
 	fs.writeDir(destination)
-	for _, name in ipairs(fs.readDir(source)) do
+	local names: { string } = fs.readDir(source)
+	for _, name in names do
 		local sourcePath = join(source, name)
 		local destinationPath = join(destination, name)
 		local relative = if prefix == "" then name else prefix .. "/" .. name
@@ -123,7 +184,9 @@ end
 -- Create the complete source island consumed by a profiled quick place. The
 -- caller owns the unique destination directory; this function never touches
 -- the source tree or a prior generated build.
-function M.copyProfileSources(root: string, destination: string, stageMarkers: boolean?): any
+function M.copyProfileSources(root: string, destination: string, stageMarkers: boolean?, transportProbe: string?): (any, any)
+	assert(transportProbe == nil or stageMarkers == true,
+		"transport probes require CPU stage markers")
 	assert(not fs.isDir(destination) and not fs.isFile(destination),
 		`profile output already exists: {destination}`)
 	fs.writeDir(destination)
@@ -131,17 +194,26 @@ function M.copyProfileSources(root: string, destination: string, stageMarkers: b
 	local sourceRoot = join(destination, "source")
 	fs.writeDir(sourceRoot)
 
-	M.copyTree(join(root, "src"), join(sourceRoot, "Relay"), function(relative, source)
-		return if string.sub(relative, -#"ClientSession.luau") == "ClientSession.luau"
-			then M.instrumentRelaySource(source, stageMarkers)
-			elseif string.sub(relative, -#"ServerSession.luau") == "ServerSession.luau"
-			then M.instrumentRelayServerSource(source, stageMarkers) else source
-	end, records, "source/Relay")
+	local bindings = {}
+	local function transform(path: string, source: string): string
+		local generated
+		if path == "source/Relay/ClientSession.luau" then
+			generated, bindings.relay = M.instrumentRelaySource(source, stageMarkers, transportProbe)
+		elseif path == "source/Relay/ServerSession.luau" then
+			generated, bindings.relayServer = M.instrumentRelayServerSource(source, stageMarkers)
+		elseif path == "source/NativeReliable/init.luau" then
+			generated, bindings.native, bindings.nativeServer = M.instrumentNativeSource(source)
+		else
+			return source
+		end
+		return generated
+	end
+	M.copyTree(join(root, "src"), join(sourceRoot, "Relay"), transform, records, "source/Relay")
 	M.copyTree(join(root, "benchmarks/adapters/native-reliable"), join(sourceRoot, "NativeReliable"),
-		function(relative, source)
-			return if string.sub(relative, -#"init.luau") == "init.luau"
-				then M.instrumentNativeSource(source) else source
-		end, records, "source/NativeReliable")
+		transform, records, "source/NativeReliable")
+	for _, name in { "relay", "relayServer", "native", "nativeServer" } do
+		assert(bindings[name], `missing profile source for {name}`)
+	end
 	M.copyTree(join(root, "benchmarks/adapters/relay-reliable"), join(sourceRoot, "RelayReliable"), nil,
 		records, "source/RelayReliable")
 	M.copyTree(join(root, "benchmarks/contracts"), join(sourceRoot, "contracts"), nil,
@@ -166,13 +238,18 @@ function M.copyProfileSources(root: string, destination: string, stageMarkers: b
 	for _, name in { "Client.client.luau", "Config.luau", "Model.luau", "CoreAdapters.luau", "SchemaFixtures.luau", "SchemaRelay.luau", "Server.server.luau", "Session.luau", "CallbackTiming.luau", "CpuProfile.luau" } do
 		copyFile(join(join(root, "benchmarks/quick"), name), join(quickDestination, name), nil, records, "source/Quick/" .. name)
 	end
-	return records
+	return records, table.freeze(bindings)
 end
 
-function M.configureProfileProject(project: any, ids: { string }): any
+function M.configureProfileProject(project: any, ids: { string }, transportProbe: string?): any
 	local benchmark = project.tree.ReplicatedStorage.RelayBenchmark
 	local quick = benchmark.Quick
 	benchmark.QuickAdapters["$properties"].Value = table.concat(ids, ",")
+	if transportProbe ~= nil then
+		local attributes = quick["$attributes"] or {}
+		attributes.TransportProbe = transportProbe
+		quick["$attributes"] = attributes
+	end
 	project.name = "relay-quick-receive-profile"
 
 	project.tree.ReplicatedStorage.Relay["$path"] = "source/Relay"
@@ -211,11 +288,6 @@ end
 function M.artifact(path: string): any
 	local bytes = fs.readFile(path)
 	return { sha256 = serde.hash("sha256", bytes), size = #bytes }
-end
-
-function M.exactBindings(): any
-	return table.freeze({ relay = RELAY_BINDING, native = NATIVE_BINDING,
-		relayServer = RELAY_SERVER_BINDING, nativeServer = NATIVE_SERVER_BINDING })
 end
 
 return table.freeze(M)

@@ -613,6 +613,89 @@ do
 		end,
 	} })(body)
 	assert(Frames.collect(table.concat(lines, "\r\n"), marker) == body, "Quick archive round trip lost bytes")
+	local quality = Frames.captureQuality({ {
+		caseId = "state-burst-c2s", adapterId = "relay-reliable", profile = "receive-callback+libmp-cpu",
+		rounds = { {
+			sent = 4, frameSamples = { 1, 2, 3 },
+			cpuCapture = { side = "client", status = "observed", pairCount = 2,
+				scan = { state = "step-false-incomplete", stepCalls = 128, pairsCapped = false },
+				stages = {
+					{ name = "send.validate-encode", pairCount = 4, totalDurationMs = 0.02, maxDurationMs = 0.02 },
+					{ name = "send.check-transport", pairCount = 4, totalDurationMs = 0.02, maxDurationMs = 0.02 },
+					{ name = "send.fire-server", pairCount = 4, totalDurationMs = 0.02, maxDurationMs = 0.02 },
+					{ name = "send.handoff", pairCount = 1, totalDurationMs = 0.02, maxDurationMs = 0.02 },
+				} },
+			receiverCpuCapture = { side = "server", status = "observed", pairCount = 1,
+				scan = { state = "step-false-incomplete", stepCalls = 64, pairsCapped = false }, stages = {
+					{ name = "receive.total", pairCount = 4 },
+					{ name = "receive.validate-decode", pairCount = 4 },
+					{ name = "receive.dispatch", pairCount = 4 },
+				} },
+		} },
+	} })
+	assert(quality.status == "partial" and #quality.captures == 2
+		and quality.captures[1].scanState == "step-false-incomplete"
+		and quality.captures[1].expectedRootPairCount == 3
+		and quality.captures[1].stages[4].name == "send.handoff"
+		and quality.captures[1].stages[4].expectedPairCount == 4
+		and quality.captures[1].stages[4].coverage == 0.25
+		and quality.captures[1].stages[4].status == "partial",
+		"the archive capture receipt must retain per-side scan state and stage coverage")
+	local requestedButUnavailable = Frames.captureQuality(nil, true)
+	assert(requestedButUnavailable.requested and requestedButUnavailable.status == "incomplete"
+		and #requestedButUnavailable.captures == 2
+		and requestedButUnavailable.captures[1].status == "unavailable",
+		"a requested LibMP run without result rows must report unavailable captures")
+	local noProfile = Frames.captureQuality(nil, false)
+	assert(not noProfile.requested and noProfile.status == "not-requested" and #noProfile.captures == 0,
+		"non-LibMP archives must retain the not-requested capture status")
+	local zeroStageQuality = Frames.captureQuality({ {
+		adapterId = "relay-reliable", profile = "receive-callback+libmp-cpu", rounds = { {
+			sent = 4, frameSamples = { 1 },
+			cpuCapture = { status = "observed", scan = { state = "complete" }, stages = {
+				{ name = "send.validate-encode", pairCount = 4 },
+				{ name = "send.check-transport", pairCount = 0 },
+				{ name = "send.fire-server", pairCount = 4 },
+				{ name = "send.handoff", pairCount = 4 },
+			} },
+			receiverCpuCapture = { status = "observed", scan = { state = "complete" }, stages = {
+				{ name = "receive.total", pairCount = 4 },
+				{ name = "receive.validate-decode", pairCount = 4 },
+				{ name = "receive.dispatch", pairCount = 4 },
+			} },
+		} },
+	} })
+	assert(zeroStageQuality.status == "partial"
+		and zeroStageQuality.captures[1].stages[2].status == "zero-observed",
+		"a reported expected stage with zero pairs must be distinguished from an absent descriptor")
+	local absentStageQuality = Frames.captureQuality({ {
+		adapterId = "relay-reliable", profile = "receive-callback+libmp-cpu", rounds = { {
+			sent = 4, frameSamples = { 1 }, cpuCapture = { status = "observed", stages = {
+				{ name = "send.validate-encode", pairCount = 4 },
+				{ name = "send.check-transport", pairCount = 4 },
+				{ name = "send.handoff", pairCount = 4 },
+			} },
+			receiverCpuCapture = { status = "observed", stages = {
+				{ name = "receive.total", pairCount = 4 },
+				{ name = "receive.validate-decode", pairCount = 4 },
+				{ name = "receive.dispatch", pairCount = 4 },
+			} },
+		} },
+	} })
+	assert(absentStageQuality.status == "incomplete"
+		and absentStageQuality.captures[1].stages[3].status == "unreported",
+		"an expected stage missing from the LibMP report must make capture quality incomplete")
+	local missingQuality = Frames.captureQuality({ {
+		profile = "receive-callback+libmp-cpu", rounds = { { cpuCapture = { status = "failed" } } },
+	} })
+	assert(missingQuality.status == "incomplete" and #missingQuality.captures == 2
+		and missingQuality.captures[2].status == "missing",
+		"the archive capture receipt must expose a missing receiver report separately from delivery")
+	local manyRounds = { profile = "receive-callback+libmp-cpu", rounds = {} }
+	for index = 1, 130 do manyRounds.rounds[index] = {} end
+	local boundedQuality = Frames.captureQuality({ manyRounds })
+	assert(#boundedQuality.captures == 256 and boundedQuality.truncated,
+		"capture-quality receipt entries must remain bounded")
 	local finish = marker .. " SERVER\n" .. marker .. " FINISH QuickArchiveComplete 1.2.3"
 	local serverLog, invalidated = Frames.sessionLogStatus(finish, marker)
 	assert(serverLog and not invalidated)
@@ -624,7 +707,51 @@ do
 end
 
 do
+	local Frames = require("../quick/ArchiveFrames")
+	local probe = "transport.identity"
+	local stages, totals = {}, {}
+	for _, name in { "send.validate-encode", "send.check-transport", "send.fire-server", "send.handoff", probe } do
+		table.insert(stages, { name = name, pairCount = 8 })
+		totals[name] = { threadTotals = {
+			["7"] = { pairCount = 4, totalDurationMs = if name == probe then 0.004 else 0.032 },
+			["8"] = { pairCount = 4, totalDurationMs = 0.5 },
+		} }
+	end
+	totals[probe].threadTotals["8"].pairCount = 3
+	local frame = { rootCoverage = { threads = { ["7"] = 1, ["8"] = 1 } }, stageTotals = totals }
+	local rows = { { caseId = "state-burst-c2s", adapterId = "relay-reliable", profile = "receive-callback+libmp-cpu",
+		rounds = { { sent = 8, frameSamples = { 1, 1 },
+			cpuCapture = { status = "observed", stages = stages, frames = { frame } },
+			receiverCpuCapture = { status = "observed", stages = {} } } } } }
+	local function receipt() return Frames.captureQuality(rows, true, "identity") end
+	local quality = receipt()
+	local match = quality.captures[1].matchedTransport
+	assert(quality.transportProbe == "identity" and quality.captures[1].stages[5].name == probe
+		and quality.captures[2].matchedTransport == nil and #quality.captures[2].stages == 3)
+	assert(match.status == "observed" and match.matchedSends == 4 and match.meanDurationMs == 0.001
+		and match.parentMeanDurationMs == 0.008 and match.durationRatio == 0.125 and match.scopeNestingVerified == false)
+	stages[5].pairCount = 9
+	assert(receipt().captures[1].stages[5].status == "over-count"
+		and receipt().captures[1].matchedTransport.durationRatio == nil)
+	stages[5].pairCount = 8
+	rows[1].rounds[1].cpuCapture.pairCount = 3
+	assert(receipt().captures[1].rootCountStatus == "over-count"
+		and receipt().captures[1].matchedTransport.status == "over-count")
+	rows[1].rounds[1].cpuCapture.pairCount = 2
+	totals[probe].threadTotals["7"].totalDurationMs = 1
+	assert(receipt().captures[1].matchedTransport.status == "inconsistent-durations")
+	table.remove(stages)
+	totals[probe] = nil
+	quality = receipt()
+	assert(quality.captures[1].stages[5].status == "unreported"
+		and quality.captures[1].matchedTransport.status == "no-matched-sends"
+		and quality.captures[1].matchedTransport.meanDurationMs == nil)
+end
+
+do
 	local archive = fs.readFile("benchmarks/quick/archive.luau")
+	assert(string.find(archive, "deliverySuccessful=successful, captureQuality=captureQuality", 1, true),
+		"archive receipt must distinguish delivery validity from capture quality")
 	local finishTemplate = assert(string.match(archive, "server%.Source = string%.format%(%[%[(.-)%]%]"))
 	local status, failure, listener, terminal
 	local services = {
@@ -664,8 +791,9 @@ do
 	assert(not ok and string.find(tostring(reason), "Studio executable does not exist", 1, true),
 		"missing Studio must fail before writing launch files or acquiring the lease")
 
-	local function checkArchive(coreCases, overrideCase)
+	local function checkArchive(coreCases, overrideCase, transportProbe)
 		local quick = { Config = { Source = 'return { caseId = "tiny-steady-c2s" }' }, QuickCoreCases = { Value = coreCases } }
+		function quick:GetAttribute(name) assert(name == "TransportProbe"); return transportProbe end
 		local model = { ReplicatedStorage = { RelayBenchmark = { Quick = quick } } }
 		function model:GetService(name) return self[name] end
 		deps["@lune/process"].env, deps["@lune/process"].args = { RELAY_QUICK_STAGE_ONLY = "1" }, { "missing.exe", "quick.rbxlx", "output", overrideCase }
@@ -684,6 +812,8 @@ do
 	local unsupportedOk, unsupportedReason = checkArchive("tiny-steady-c2s", "schema-string-c2s")
 	assert(not unsupportedOk and string.find(tostring(unsupportedReason), "not included in the built category", 1, true),
 		"an unsupported category override must fail before archive output or launch-place serialization")
+	local wrongProbeCase, probeReason = checkArchive("", "tiny-steady-c2s", "names")
+	assert(not wrongProbeCase and string.find(tostring(probeReason), "transport probe requires the State burst", 1, true))
 	local legacyOk, legacyReason, legacyQuick = checkArchive("", "schema-string-c2s")
 	assert(not legacyOk and string.find(tostring(legacyReason), "archive-selection-sentinel", 1, true)
 		and legacyQuick.QuickCoreCases.Value == ""
@@ -1563,7 +1693,8 @@ end
 -- stub deliberately adds a deterministic interval around the capture sink so
 -- the measured sample proves wrap, begin/finish phase isolation, and raw
 -- measured samples are retained. Disabled recorders must remain untouched.
-local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delayedSdk, lateCpuSubmit)
+local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delayedSdk, lateCpuSubmit,
+	transportProbe, adapterId, coreCaseValue, expectedProbeFailure)
 	local now, runIndex, phaseNumber, stage = 0, 0, 0, "Start"
 	local expectedBatches, context
 	local begins, wraps, finishes, active = 0, 0, 0, nil
@@ -1611,15 +1742,17 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 	config.caseId, config.warmupFrames, config.measuredFrames = caseId or "state-broadcast-s2c", 1, 1
 	if lateCpuSubmit then config.timeoutSeconds = 5 end
 	local selected = Model.selection(config)
+	adapterId = adapterId or "native-reliable"
 	local messages = selected.messagesPerFrame
 	local fixedCpuToken = "quick-cpu-fixture-token"
 	local function expectedCpuMarker(ordinal)
 		return `RelayQuickCPU/{fixedCpuToken}/{ordinal}`
 	end
 	local sdkLibrary, sdkModule = {}, {}
-	local cpuProfile = { new = function(value)
+	local cpuProfile = { new = function(value, _, selectedProbe)
 		cpuNewCalls += 1
 		assert(sdkAvailable and value == sdkLibrary, "CPU capture must load the attached pinned SDK")
+		assert(selectedProbe == transportProbe, "reader must receive the probe validated by the session")
 		local capture = {}
 		function capture:begin()
 			assert(not cpuCaptureActive)
@@ -1633,7 +1766,7 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 			assert(pauseCapture == false, "sender snapshots must leave the shared receiver capture active")
 			cpuCaptureActive = false
 			cpuFinishes += 1
-			latestCpuReport = { index = cpuFinishes, marker = marker }
+			latestCpuReport = { index = cpuFinishes, marker = marker, transportProbe = transportProbe }
 			latestCpuSnapshot = `snapshot-{cpuFinishes}`
 			return latestCpuReport
 		end
@@ -1641,14 +1774,14 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 		function capture:close() cpuCloses += 1; cpuCaptureActive = false end
 		return capture
 	end, render = function(report) return "CPU report " .. (report.side or "unknown") end }
-	local transports = { ["native-reliable"] = { id = "native-reliable" } }
+	local transports = { [adapterId] = { id = adapterId } }
 	function transports:FindFirstChild(id) return self[id] end
 	local factory = {
 		constructClient = function(value)
 			context = value
 			-- Generated adapter instrumentation wraps its callback binding before
 			-- invoking the Session sink; the sink itself stays unwrapped.
-			if enabled then value.sink = recorder.wrap("native-reliable", value.sink) end
+			if enabled then value.sink = recorder.wrap(adapterId, value.sink) end
 			local side = { setup = function() end, ready = function() return true end, teardown = function() end }
 			if selected.direction == "ClientToServer" then
 				side.submit = function(input)
@@ -1671,8 +1804,8 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 	}
 	local attributes, observers, output = {}, {}, {}
 	local benchmark = {
-		QuickAdapters = { Value = "native-reliable" }, QuickTransports = transports,
-		adapters = { NativeReliable = factory }, Runner = { ExternalReadiness = {} }, CallbackTiming = recorder,
+		QuickAdapters = { Value = adapterId }, QuickTransports = transports,
+		adapters = { NativeReliable = factory, RelayReliable = factory }, Runner = { ExternalReadiness = {} }, CallbackTiming = recorder,
 	}
 	function benchmark:GetAttribute(key) return attributes[key] end
 	function benchmark:SetAttribute(key, value)
@@ -1715,11 +1848,15 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 		end
 		return true
 	end }
-	local coreCases = { Value = "" }
+	local coreCases = { Value = coreCaseValue or "" }
 	local profileCpu = { Value = cpuEnabled }
 	local sdkReady = sdkAvailable and not delayedSdk
 	local quick = { Parent = benchmark, Config = config, Model = Model, CallbackTiming = recorder,
 		CpuProfile = cpuProfile, QuickCoreCases = coreCases, ProfileCpu = profileCpu }
+	function quick:GetAttribute(name)
+		assert(name == "TransportProbe")
+		return transportProbe
+	end
 	function quick:WaitForChild(name, timeout)
 		assert(timeout == config.timeoutSeconds, "optional LibMP modules use the bounded replication wait")
 		if name == "QuickCoreCases" then return coreCases end
@@ -1809,6 +1946,13 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 	end
 	assert(loadOk, loaded)
 	local session = loaded
+	if expectedProbeFailure ~= nil then
+		local ok, reason = pcall(session.run)
+		assert(not ok and string.find(tostring(reason), expectedProbeFailure, 1, true)
+			and attributes.QuickStatus == "Failed" and context == nil and cpuNewCalls == 0,
+			"edited transport probe configurations must fail before creating adapters or captures")
+		return
+	end
 	if lateCpuSubmit then
 		local ok, reason = pcall(session.run)
 		assert(not ok and string.find(tostring(reason), "quick CPU workload timed out", 1, true),
@@ -1840,7 +1984,8 @@ local function callbackProfile(enabled, caseId, sdkAvailable, cpuEnabled, delaye
 		for index = 1, rounds do
 			local report = rows[1].rounds[index].cpuCapture
 			assert(report.index == index and report.marker == expectedCpuMarker(index)
-				and report.caseId == selected.id and report.adapterId == "native-reliable"
+				and report.caseId == selected.id and report.adapterId == adapterId
+				and report.transportProbe == transportProbe
 				and report.captureOrdinal == index and report.side == "client"
 				and rows[1].rounds[index].receiverCpuCapture.captureOrdinal == index,
 				"each measured round must retain its exact CPU capture report")
@@ -1902,6 +2047,15 @@ callbackProfile(true, "state-burst-c2s", true, false)
 callbackProfile(true, "state-burst-c2s", false, true)
 callbackProfile(true, "state-burst-c2s", true, true, true)
 callbackProfile(true, "tiny-steady-c2s", true, true, false, true)
+callbackProfile(true, "state-burst-c2s", true, true, false, false, "descriptor", "relay-reliable")
+callbackProfile(true, "state-burst-c2s", true, false, false, false, "descriptor", "relay-reliable", "",
+	"transport probes require the pinned LibMP CPU profile and SDK")
+callbackProfile(true, "tiny-steady-c2s", true, true, false, false, "descriptor", "relay-reliable", "",
+	"transport probes require state-burst-c2s, relay-reliable, and no core suite")
+callbackProfile(true, "state-burst-c2s", true, true, false, false, "descriptor", "native-reliable", "",
+	"transport probes require state-burst-c2s, relay-reliable, and no core suite")
+callbackProfile(true, "state-burst-c2s", true, true, false, false, "descriptor", "relay-reliable", "tiny-steady-c2s",
+	"transport probes require state-burst-c2s, relay-reliable, and no core suite")
 
 -- Load the real server state machine as well: client-side mocks alone cannot
 -- prove that Drain, round rotation, and yielding aborts are accepted correctly.

@@ -119,8 +119,7 @@ local function verifyRootFixtures()
         `@roblox={DEFINITIONS_PATH}`,
         "--sourcemap",
         SOURCEMAP_PATH,
-        "src/init.luau",
-        "src/Schema.luau",
+        "src",
     }
     local byPath = {}
     for _, fixture in fixtures do
@@ -571,6 +570,14 @@ checkDiagnostics("tests/types/schema-helpers-invalid.luau", {
     { row = 75, column = 11, reason = "Key 'unknown' not found" },
     { row = 77, column = 58, reason = "Expected this to be 'number', but got 'string'" },
     { row = 79, column = 30, reason = "Expected this to be 'number', but got 'string'" },
+    { row = 82, column = 18, reason = "event 'Input': event has more than 8 fields" },
+    { row = 92, column = 17, reason = "definition contains an unknown key 'extra'" },
+    { row = 93, column = 18, reason = "event 'Input' contains an unknown key 'extra'" },
+    { row = 96, column = 18, reason = "event 'Input', field 1: unknown u8 shape key 'extra'" },
+    { row = 99, column = 18, reason = "request 'Read', response, optional value: unknown boolean shape key 'extra'" },
+    { row = 103, column = 24, reason = "event 'Input', field 2: duplicate field name 'n'" },
+    { row = 106, column = 26, reason = "request 'Read', field 2: duplicate field name 'n'" },
+    { row = 109, column = 17, reason = "events and requests must contain at most 64 endpoints" },
 })
 checkDiagnostics("tests/types/negative.luau", {
     { row = 15, column = 1, reason = "Key 'Unknown' not found" },

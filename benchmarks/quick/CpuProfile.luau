@@ -11,9 +11,13 @@ local MAXIMUM_TIMER_IDS = 8
 local MAXIMUM_STEPS = 32_768
 local MAXIMUM_DEPTH = 128
 local MAXIMUM_PAIRS = 128
-local SEND_STAGES = { "send.validate-encode", "send.handoff" }
+local SEND_STAGES = { "send.validate-encode", "send.handoff", "send.check-transport", "send.fire-server" }
+local TRANSPORT_PROBES = { descriptor = "dv", names = "ln", identity = "ci", empty = "em" }
 local RECEIVE_STAGES = { "receive.total", "receive.validate-decode", "receive.dispatch" }
-local STAGE_SUFFIXES: { [string]: string } = { ["send.validate-encode"] = "sv", ["send.handoff"] = "sh",
+local STAGE_SUFFIXES: { [string]: string } = { ["send.validate-encode"] = "sv", ["send.check-transport"] = "ct",
+	["send.fire-server"] = "fs", ["send.handoff"] = "sh",
+	["transport.descriptor"] = "dv", ["transport.names"] = "ln",
+	["transport.identity"] = "ci", ["transport.empty"] = "em",
 	["receive.total"] = "rt", ["receive.validate-decode"] = "rv", ["receive.dispatch"] = "rd" }
 
 type PendingScope = {
@@ -66,6 +70,7 @@ local function baseReport(marker: any): any
 		frames = {},
 		slowFrames = {},
 		stages = {},
+		rootCoverage = { windowFrames = 0, framesWithPairs = 0, pairCount = 0 },
 		threadCount = 0,
 		cpuThreadCount = 0,
 		timers = {},
@@ -81,7 +86,7 @@ local function baseReport(marker: any): any
 	}
 end
 
-local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: string?): any
+local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: string?, transportProbe: string?): any
 	local report = baseReport(exactMarker)
 	local session: any = nil
 	local iterator: any = nil
@@ -104,6 +109,12 @@ local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: stri
 			or (exactMarker ~= stagePrefix and exactMarker ~= stagePrefix .. "/rt")) then
 			stop("stage-prefix-invalid")
 		end
+		if transportProbe ~= nil and (TRANSPORT_PROBES[transportProbe] == nil or stagePrefix == nil)
+		then
+			stop("transport-probe-invalid")
+		end
+		local selectedProbe = if exactMarker == stagePrefix then transportProbe else nil
+		report.transportProbe = selectedProbe
 		if typeof(snapshot) ~= "buffer" then stop("snapshot-invalid") end
 		local snapshotBytes = buffer.len(snapshot)
 		report.snapshotBytes = snapshotBytes
@@ -147,7 +158,8 @@ local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: stri
 			end
 			previousAbsolute = desc.FrameAbsoluteId
 			framesById[frameId] = { frameId = frameId, absoluteId = desc.FrameAbsoluteId,
-				durationMs = (desc.TickEndCpu - desc.TickStartCpu) * tickToMsCpu }
+				durationMs = (desc.TickEndCpu - desc.TickStartCpu) * tickToMsCpu,
+				rootCoverage = { pairCount = 0, threads = {} }, stageTotals = {} }
 			if not isFinite(framesById[frameId].durationMs) then stop("frame-duration-invalid") end
 			if frameId >= scanMin then
 				report.frames[#report.frames + 1] = framesById[frameId]
@@ -204,7 +216,8 @@ local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: stri
 		if exactTimerCount == 0 then stop("exact-timer-not-found", "incomplete") end
 		local stageByTimer: { [number]: { name: string, pairCount: number, totalDurationMs: number, maxDurationMs: number } } = {}
 		if stagePrefix ~= nil then
-			local names = if exactMarker == stagePrefix then SEND_STAGES else RECEIVE_STAGES
+			local names = if exactMarker == stagePrefix then table.clone(SEND_STAGES) else RECEIVE_STAGES
+			if selectedProbe ~= nil then names[#names + 1] = "transport." .. selectedProbe end
 			for _, name in names do
 				local stage = { name = name, pairCount = 0, totalDurationMs = 0, maxDurationMs = 0 }
 				report.stages[#report.stages + 1] = stage
@@ -224,6 +237,11 @@ local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: stri
 						if #timerIds > 32 then stop("stage-timer-count-over-limit") end
 					end
 				end
+			end
+		end
+		for _, frame in report.frames do
+			for _, stage in report.stages do
+				frame.stageTotals[stage.name] = { pairCount = 0, totalDurationMs = 0, threadTotals = {} }
 			end
 		end
 
@@ -362,21 +380,37 @@ local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: stri
 								stage.pairCount += 1
 								stage.totalDurationMs += durationMs
 								stage.maxDurationMs = math.max(stage.maxDurationMs, durationMs)
+								local frameTotals = framesById[entry.frameId].stageTotals[stage.name]
+								frameTotals.pairCount += 1
+								frameTotals.totalDurationMs += durationMs
+								local threadKey = tostring(entry.threadId)
+								local threadTotals = frameTotals.threadTotals[threadKey]
+								if threadTotals == nil then
+									threadTotals = { pairCount = 0, totalDurationMs = 0 }
+									frameTotals.threadTotals[threadKey] = threadTotals
+								end
+								threadTotals.pairCount += 1
+								threadTotals.totalDurationMs += durationMs
 							end
 							if exactTimers[entry.timerId] then
-						report.pairCount += 1
-						durationTotal += durationMs
-						durationMax = math.max(durationMax, durationMs)
-						if #report.pairs < MAXIMUM_PAIRS then
-							report.pairs[#report.pairs + 1] = {
-								frameId = entry.frameId, absoluteFrameId = entry.absoluteId,
-								threadId = entry.threadId, timerId = entry.timerId,
-								enterStep = entered.step, exitStep = stepNumber,
-							durationMs = durationMs,
-							}
-						else
-							report.scan.pairsCapped = true
-						end
+								local coverage = framesById[entry.frameId].rootCoverage
+								coverage.pairCount += 1
+								local threadKey = tostring(entry.threadId)
+								local threadCoverage = coverage.threads[threadKey] or 0
+								coverage.threads[threadKey] = threadCoverage + 1
+								if #report.pairs < MAXIMUM_PAIRS then
+									report.pairs[#report.pairs + 1] = {
+										frameId = entry.frameId, absoluteFrameId = entry.absoluteId,
+										threadId = entry.threadId, timerId = entry.timerId,
+										enterStep = entered.step, exitStep = stepNumber,
+										durationMs = durationMs,
+									}
+								else
+									report.scan.pairsCapped = true
+								end
+								report.pairCount += 1
+								durationTotal += durationMs
+								durationMax = math.max(durationMax, durationMs)
 							end
 					end
 				end
@@ -401,6 +435,14 @@ local function read(lib: any, snapshot: any, exactMarker: any, stagePrefix: stri
 		if failureReason == "" then failureReason = string.sub(tostring(runError), 1, 256) end
 		report.status = failureStatus
 		report.reason = if failureReason ~= "" then failureReason else "analysis-operation-failed"
+		if report.scan.state == "scanning" then report.scan.state = "scan-error" end
+	end
+	report.rootCoverage.windowFrames = #report.frames
+	for _, frame in report.frames do
+		if frame.rootCoverage.pairCount > 0 then
+			report.rootCoverage.framesWithPairs += 1
+			report.rootCoverage.pairCount += frame.rootCoverage.pairCount
+		end
 	end
 	if threadIds ~= nil then
 		local disposed = pcall(function() threadIds:Dispose() end)
@@ -440,9 +482,48 @@ function CpuProfile.render(report: any): string
 	end
 	local slow = {}
 	for _, frame in report.slowFrames do
-		slow[#slow + 1] = string.format("#%d %.2f ms", frame.absoluteId, frame.durationMs)
+		local coverage = frame.rootCoverage
+		local threadIds = {}
+		for threadKey in if type(coverage) == "table" and type(coverage.threads) == "table"
+			then coverage.threads else {} do
+			threadIds[#threadIds + 1] = tonumber(threadKey)
+		end
+		table.sort(threadIds)
+		local threads = {}
+		for _, threadId in threadIds do
+			threads[#threads + 1] = string.format("%d:%d", threadId, coverage.threads[tostring(threadId)])
+		end
+		local coverageText = if type(coverage) == "table"
+			then string.format("exact marker pairs=%d; threads=%s", coverage.pairCount,
+				if #threads == 0 then "none" else table.concat(threads, ","))
+			else "exact marker coverage unavailable"
+		slow[#slow + 1] = string.format("#%d %.2f ms (%s)",
+			frame.absoluteId or frame.frameId or 0, frame.durationMs or 0, coverageText)
+		for _, stage in report.stages or {} do
+			local totals = if type(frame.stageTotals) == "table" then frame.stageTotals[stage.name] else nil
+			if type(totals) ~= "table" then
+				slow[#slow + 1] = string.format("  %s: stage totals unavailable", stage.name)
+			elseif totals.pairCount > 0 then
+				local stageThreads = {}
+				for threadKey in totals.threadTotals do stageThreads[#stageThreads + 1] = tonumber(threadKey) end
+				table.sort(stageThreads)
+				local byThread = {}
+				for _, threadId in stageThreads do
+					local threadTotals = totals.threadTotals[tostring(threadId)]
+					byThread[#byThread + 1] = string.format("%d:%d/%.4fms", threadId,
+						threadTotals.pairCount, threadTotals.totalDurationMs)
+				end
+				slow[#slow + 1] = string.format("  %s: %d pairs; %.4f ms total; threads %s",
+					stage.name, totals.pairCount, totals.totalDurationMs, table.concat(byThread, ","))
+			else
+				slow[#slow + 1] = string.format("  %s: no pair observed", stage.name)
+			end
+		end
 	end
-	if #slow > 0 then lines[#lines + 1] = "  slow frames in scanned window: " .. table.concat(slow, ", ") end
+	if #slow > 0 then
+		lines[#lines + 1] = "  slow frames in scanned window:"
+		for _, line in slow do lines[#lines + 1] = "    " .. line end
+	end
 	return table.concat(lines, "\n")
 end
 
@@ -470,6 +551,7 @@ function Capture.finish(self: any, exactMarker: string, stagePrefix: string?, pa
 			self:close()
 			local report = baseReport(exactMarker)
 			report.status, report.reason = "failed", "capture-pause-failed"
+			report.transportProbe = self.transportProbe
 			return report
 		end
 	end
@@ -494,6 +576,7 @@ function Capture.finish(self: any, exactMarker: string, stagePrefix: string?, pa
 		self:close()
 		local report = baseReport(exactMarker)
 		report.status, report.reason = "failed", failureReason
+		report.transportProbe = self.transportProbe
 		return report
 	end
 	if buffer.len(snapshot) <= MAXIMUM_SNAPSHOT_BYTES then
@@ -501,7 +584,7 @@ function Capture.finish(self: any, exactMarker: string, stagePrefix: string?, pa
 	else
 		self.snapshot = nil
 	end
-	return read(self.lib, snapshot, exactMarker, stagePrefix)
+	return read(self.lib, snapshot, exactMarker, stagePrefix, self.transportProbe)
 end
 
 function Capture.latestSnapshot(self: any): any
@@ -524,7 +607,7 @@ function Capture.close(self: any): (boolean, string?)
 	return firstFailure == nil, firstFailure
 end
 
-function CpuProfile.new(lib: any, isServer: boolean): any
+function CpuProfile.new(lib: any, isServer: boolean, transportProbe: string?): any
 	assert(type(lib) == "table" and type(lib.Versions) == "table", "LibMP library is invalid")
 	assert(lib.Versions.DataFormat == FORMAT, "LibMP data format mismatch")
 	local control = lib.Control
@@ -535,6 +618,8 @@ function CpuProfile.new(lib: any, isServer: boolean): any
 		and type(control.ResetSlot) == "function", "LibMP control API is incomplete")
 	local readyOk, ready = pcall(function() return control:IsBackendReady() end)
 	assert(readyOk and ready == true, "LibMP backend is not ready")
+	assert(transportProbe == nil or type(transportProbe) == "string" and TRANSPORT_PROBES[transportProbe] ~= nil,
+		"Quick transport probe is invalid")
 	local capture = setmetatable({
 		lib = lib,
 		control = control,
@@ -543,6 +628,7 @@ function CpuProfile.new(lib: any, isServer: boolean): any
 		capturing = false,
 		closed = false,
 		snapshot = nil,
+		transportProbe = transportProbe,
 	}, Capture)
 	local ok, reason = pcall(function()
 		-- Compression limits retained bytes; the reader also accepts older 32-frame buffers.

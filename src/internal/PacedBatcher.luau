@@ -1,61 +1,21 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
 local Definition = require(if script then script.Parent.Parent.Definition else "../Definition")
+local Queue = require(if script then script.Parent.QueueLifecycle else "./QueueLifecycle")
 local BatchFrame = require(if script then script.Parent.BatchFrame else "./BatchFrame")
 local Diagnostics = require(if script then script.Parent.Diagnostics else "./Diagnostics")
 
 local snapshotEncode = BatchFrame.snapshotEncode
-local MAXIMUM_RECORDS = 32
+local MAXIMUM_RECORDS = Limits.MAXIMUM_BATCH_RECORDS
 local MAXIMUM_PENDING_RECORDS = 128
-local MAXIMUM_REFERENCES = 16
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
 local MAXIMUM_PENDING_UNITS = 32_768
-local REFERENCE_BYTES = 8
-local RELIABLE_LIMIT = 8_192
-local UNRELIABLE_LIMIT = 900
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
+local RELIABLE_LIMIT = Limits.RELIABLE_BYTES
+local UNRELIABLE_LIMIT = Limits.UNRELIABLE_BYTES
 local MINIMUM_INTERVAL = 1 / 60
-local MAXIMUM_INTERVAL = 0.1
-local ZERO_REPORT = table.freeze({
-	reliableHandoffs = 0,
-	unreliableHandoffs = 0,
-	logicalHandoffs = 0,
-	selected = 0,
-	remaining = 0,
-	expired = 0,
-})
-
-local function report(reliable, unreliable, logical, selected, remaining)
-	return table.freeze({
-		reliableHandoffs = reliable,
-		unreliableHandoffs = unreliable,
-		logicalHandoffs = logical,
-		selected = selected,
-		remaining = remaining,
-		expired = 0,
-	})
-end
-
-local function result(ok, problem, finalReport)
-	return table.freeze({ ok = ok, error = problem, report = finalReport })
-end
-
-local function recordReport(owner, reason, endpointId, delivery)
-	if owner == nil or not owner.alive then return end
-	local diagnostics = owner.diagnostics
-	if diagnostics ~= nil then Diagnostics.report(diagnostics, reason, endpointId, delivery) end
-end
-
-local function recordSubmitted(owner, endpointId, delivery, bytes)
-	if owner == nil or not owner.alive then return end
-	local diagnostics = owner.diagnostics
-	if diagnostics == nil or diagnostics.traffic == nil then return end
-	Diagnostics.recordSubmitted(diagnostics, endpointId, delivery, bytes)
-end
-
-local function cancelTimer(record)
-	local timer = record.timer
-	if timer == nil then return end
-	record.timer = nil
-	record.timerGeneration += 1
-	pcall(task.cancel, timer)
-end
+local ZERO_REPORT = Queue.ZERO_REPORT
+local report, result = Queue.report, Queue.result
+local recordReport = Diagnostics.reportQueued
 
 local function clearOwner(record, owner)
 	if owner.pacedBatcher == record then owner.pacedBatcher = nil end
@@ -71,7 +31,7 @@ end
 
 local function terminal(record, owner, problem)
 	if record.state == "Terminal" then return end
-	cancelTimer(record)
+	Queue.cancelTimer(record, task.cancel)
 	if owner ~= nil then clearOwner(record, owner) end
 	record.owner = nil
 	record.terminalError = problem
@@ -119,7 +79,7 @@ local function eventRecord(event, ...)
 end
 
 local function validOptions(interval, options)
-	if type(interval) ~= "number" or not (interval >= MINIMUM_INTERVAL and interval <= MAXIMUM_INTERVAL) then
+	if type(interval) ~= "number" or not (interval >= MINIMUM_INTERVAL and interval <= Queue.MAXIMUM_INTERVAL) then
 		return false
 	end
 	if options == nil then return true end
@@ -197,7 +157,7 @@ step = function(record)
 		schedule(record, record.nextDue - now)
 		return true, nil, finalReport
 	end
-	cancelTimer(record)
+	Queue.cancelTimer(record, task.cancel)
 	local alive, problem = owner.check()
 	if not alive then
 		problem = problem or terminalError(record, owner)
@@ -354,7 +314,7 @@ local function submit(record, eventName, ...)
 	record.count += 1
 	record.units += encoded.units
 	record.records[record.count] = encoded
-	recordSubmitted(owner, endpointId, encoded.delivery, encoded.units)
+	Diagnostics.submitQueued(owner, endpointId, encoded.delivery, encoded.units)
 	if first then
 		record.nextDue = owner.now() + record.interval
 		schedule(record, record.interval)

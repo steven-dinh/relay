@@ -1,24 +1,8 @@
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
 local Definition = require("../src/Definition")
 local BatchFrame = require("../src/internal/BatchFrame")
 local ServerRuntime = require("./support/ServerRuntime")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	debugName = "Frame",
-	injectGlobals = true,
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		Color3 = roblox.Color3,
-		require = function(path)
-			assert(path == "./CompositeCodec")
-			return CompositeCodec
-		end,
-	},
-})()
+local Frame = require("./support/NativeCodec").loadFrame()
 
 local sequence = 0
 local function newDefinition(capacity, refillPerSecond)
@@ -394,6 +378,49 @@ do
 		"session teardown during FireClient consumes uncertain work once and releases the remaining audience")
 	runtime:advance(2)
 	assert(#runtime.fires == 3, "teardown prevents delayed recipient sends")
+end
+
+for _, deferred in { true, false } do
+	local runtime, server, first = setup(10_000, 10_000)
+	local second = runtime:addPlayer()
+	local state = assert(server:CreateState({ first, second }, 0.05, { deferOutbound = deferred }))
+	for key = 1, 33 do assert(state.events.ReliableState:Put(key, "Normal", key)) end
+	runtime.afterFire = function(player)
+		runtime.afterFire = nil
+		assert(player == first)
+		-- Pruning detaches the active audience from the list cleared by Destroy.
+		if not deferred then runtime:removePlayer(first) end
+		state:Destroy()
+	end
+	local ok, issue, report = state:Flush()
+	assert(not ok and issue.code == "QueueClosed" and #runtime.fires == 1
+		and report.reliableHandoffs == 1 and report.logicalHandoffs == 32,
+		"destroying a State lane during the first handoff stops the remaining audience")
+	assert(report.selected == 32 and report.remaining == 0 and state:GetStatus().pendingKeys == 0
+		and server:GetDiagnostics().counters.outboundBytesCharged == 2 * buffer.len(runtime.fires[1].values[2]),
+		"the report reflects discarded keys and keeps the atomic reservation for both recipients")
+	runtime:advance(2)
+	assert(runtime:activeTimers() == 0 and #runtime.fires == 1)
+	server:Destroy()
+end
+
+do
+	local runtime, server, first = setup(100, 100)
+	local second = runtime:addPlayer()
+	local state = assert(server:CreateState({ first, second }, 0.05, { deferOutbound = true }))
+	assert(state.events.ReliableState:Put(1, "Normal", 1))
+	assert(state.events.UnreliableState:Put(2, "Normal", 2))
+	runtime.afterFire = function(player)
+		if player == first then runtime:removePlayer(first) end
+	end
+	local ok, _, report = state:Flush()
+	assert(ok and report.reliableHandoffs == 2 and report.unreliableHandoffs == 1
+		and runtime.fires[2].player == second and runtime.fires[3].player == second,
+		"pruning the first recipient during a deferred flush preserves both channels for the survivor")
+	assert(state.events.ReliableState:Put(1, "Normal", 3))
+	assert(state:Flush() and #runtime.fires == 4 and runtime.fires[4].player == second
+		and server:GetDiagnostics().counters.outboundBytesCharged == 45)
+	server:Destroy()
 end
 
 -- Removing a blocker from a deferred atomic audience preserves other recipients and invalidates the old retry callback.

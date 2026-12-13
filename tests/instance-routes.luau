@@ -38,6 +38,12 @@ local definition = assert(Definition.define({ name = "InstanceRoutes", version =
     PlainIn = { id = 10, direction = "ClientToServer", queue = "State",
         fields = { { name = "value", type = "u8" } } },
     MixedRefIn = event(11, "ClientToServer", "Reliable", "State"),
+    PlainOut = { id = 12, direction = "ServerToClient", delivery = "Unreliable", queue = "Batch",
+        fields = { { name = "value", type = "u8" } } },
+    WideIn = { id = 13, direction = "ClientToServer", delivery = "Unreliable", queue = "Batch", fields = {
+        { name = "target", type = "Instance", className = "BasePart" },
+        { name = "text", type = "string", maximumBytes = 432 },
+    } },
 } }))
 local compiled = assert(Definition.get(definition))
 local function options(capacity)
@@ -53,6 +59,10 @@ end
 local runtime = ServerRuntime.new()
 local player, secondPlayer = runtime:addPlayer(), runtime:addPlayer()
 local server = assert(runtime.server.create(definition, options()))
+local eventCount = 0
+for _ in compiled.events do eventCount += 1 end
+assert(#runtime.frameContexts == eventCount + 1,
+    "queued codecs are shared with immediate sends except PlainIn, which also needs native tuple validation")
 assert(server:Start())
 local reliable, unreliable = runtime:remote(), runtime:unreliableRemote()
 local clientRuntime = ClientRuntime.create()
@@ -117,6 +127,18 @@ assert(received.OrderedIn == 2 and server:GetDiagnostics().events.OrderedIn.stal
     "a malformed ordered reference does not advance the stream high-water")
 assert(server.events.OrderedOut:Send(player, part) and received.OrderedOut == 1)
 
+do
+    local stale = assert(client:CreateBatch(0.02))
+    local departed = roblox.Instance.new("Part")
+    departed.Parent = scope
+    assert(stale.events.BatchIn:Send(departed))
+    departed.Parent = nil
+    local before = #clientRuntime.fires
+    local ok, problem, report = stale:Flush()
+    assert(not ok and problem.code == "InvalidPayload" and report.logicalHandoffs == 0
+        and #clientRuntime.fires == before, "the first handoff must recheck live reference scope")
+end
+
 local inputBatch = assert(client:CreateBatch(0.02))
 assert(inputBatch.events.BatchIn:Send(part) and inputBatch.events.BatchIn:Send(other))
 assert(inputBatch:Flush() and received.BatchIn == 2)
@@ -129,7 +151,14 @@ reliable.OnServerEvent:Fire(player, 0, batch[2], part, nil)
 assert(received.BatchIn == 2 and server:GetDiagnostics().counters.invalidPayload == beforeInvalid + 2,
     "a bad late record or missing sidecar rejects the entire frame")
 local outputBatch = assert(server:CreateBatch({ player }, 0.02))
-assert(outputBatch.events.BatchOut:Send(part) and outputBatch:Flush() and received.BatchOut == 1)
+local plainCalls = 0
+assert(client.events.PlainOut:Connect(function() plainCalls += 1 end))
+assert(outputBatch.events.PlainOut:Send(7) and outputBatch.events.BatchOut:Send(part) and outputBatch:Flush())
+assert(plainCalls == 1 and received.BatchOut == 1)
+local outputPacket = runtime.fires[#runtime.fires].values[2]
+clientUnreliable.OnClientEvent:fire(0, outputPacket, wrongClass)
+assert(plainCalls == 1 and received.BatchOut == 1 and client:GetDiagnostics().events.BatchOut.invalidPayload == 1,
+    "a wrong-class final sidecar rejects the entire client frame before the plain callback")
 local mixedBatch = assert(client:CreateBatch(0.02))
 assert(mixedBatch.events.PlainIn:Send(7) and mixedBatch.events.MixedRefIn:Send(part))
 assert(mixedBatch:Flush() and received.PlainIn == 1 and received.MixedRefIn == 1,
@@ -226,6 +255,74 @@ assert(called == 0 and counters.invalidPayload == 1 and counters.perPlayerBytes 
     and counters.aggregateBytes == 0,
     "malformed format5 retains complete byte charges and player-first refusal")
 charged:Destroy()
+
+-- A nil slot fails the header. A live but out-of-scope Instance fails after endpoint admission.
+for _, lateScopeFailure in { false, true } do
+    local host = ServerRuntime.new()
+    local sender = host:addPlayer()
+    local policy = options(2 * bytes)
+    policy.inboundRate.perPlayer.capacity = 4
+    policy.inboundRate.endpoints = { [5] = { capacity = 2, refillPerSecond = 1 } }
+    policy.diagnostics = { traffic = true, reports = true }
+    local session = assert(host.server.create(definition, policy))
+    assert(session:Start())
+    local calls = 0
+    assert(session.events.BatchIn:Connect(function() calls += 1 end))
+    local ingress = host:remote().OnServerEvent
+    ingress:Fire(sender, 0, batch[2], part, if lateScopeFailure then outsidePart else nil)
+    local failed = session:GetDiagnostics()
+    local endpoint = failed.traffic.endpoints[5].channels.Reliable
+    assert(calls == 0 and failed.counters.invalidPayload == 1 and failed.traffic.channels.Reliable.receivedBytes == bytes
+        and endpoint.receivedPackets == (if lateScopeFailure then 1 else 0)
+        and endpoint.validatedRecords == 0 and failed.traffic.channels.Reliable.validatedRecords == 0
+        and failed.reports.entries[1].endpointId == (if lateScopeFailure then 5 else nil))
+    local validations = host.validationCalls
+    ingress:Fire(sender, 0, batch[2], part, other)
+    local retry = session:GetDiagnostics()
+    assert(calls == (if lateScopeFailure then 0 else 2)
+        and retry.counters.endpointRate == (if lateScopeFailure then 1 else 0)
+        and retry.traffic.endpoints[5].channels.Reliable.receivedPackets == endpoint.receivedPackets + 1
+        and retry.traffic.channels.Reliable.validatedRecords == calls
+        and host.validationCalls - validations == calls,
+        "scanned rows are attributed before endpoint admission and a refused frame performs no decode")
+    ingress:Fire(sender, 10, 7)
+    assert(session:GetDiagnostics().counters.perPlayerRate == 1, "both attempts spent both logical charges")
+    session:Destroy()
+end
+
+-- Both frames fit in 900 raw bytes. Only the second exceeds the limit with its Instance charges.
+do
+    local encode = NativeRuntime.loadFrame().compile(compiled.queuedById[13], "encode")
+    local function row(length)
+        local valid, body, reference = encode(part, string.rep("x", length))
+        assert(valid and reference == part)
+        return { body = body, references = table.pack(reference) }
+    end
+    local host = ServerRuntime.new()
+    local policy = options()
+    policy.inboundRate.perPlayer.capacity = 2
+    local session = assert(host.server.create(definition, policy))
+    assert(session:Start())
+    local calls, validations = 0, host.validationCalls
+    assert(session.events.WideIn:Connect(function(_, target, text)
+        assert(target == part and #text == 431)
+        calls += 1
+    end))
+    for _, units in { 900, 901 } do
+        local sender = host:addPlayer()
+        local packet, refs = BatchFrame.wrap(1, { row(431), row(if units == 900 then 431 else 432) }, 8_192)
+        assert(buffer.len(packet) + refs.n * 8 == units)
+        host:unreliableRemote().OnServerEvent:Fire(sender, 0, packet, refs[1], refs[2])
+        assert(calls == 2 and host.validationCalls - validations == 2,
+            "only the 900-unit frame reaches decode and dispatch")
+        host:remote().OnServerEvent:Fire(sender, 10, 7)
+    end
+    local counts = session:GetDiagnostics().counters
+    assert(counts.invalidPayload == 1 and counts.perPlayerRate == 2,
+        "the accepted and rejected envelopes each spend both logical charges")
+    session:Destroy()
+end
+
 invalidState:Destroy()
 outputState:Destroy()
 inputState:Destroy()

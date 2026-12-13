@@ -307,6 +307,10 @@ do
     local extraControl = buffer.create(43)
     buffer.copy(extraControl, 0, initialization, 0, 42)
     assert(OrderedFrame.readInitialization(extraControl) == nil)
+    buffer.writeu8(helloPacket, 2, string.byte("A"))
+    buffer.writeu8(initialization, 37, string.byte("F"))
+    assert(OrderedFrame.readHello(helloPacket) == nil and OrderedFrame.readInitialization(initialization) == nil,
+        "ordered control GUIDs must already be lowercase on the wire")
 
     local runtime = ServerRuntime.new()
     local player = runtime:addPlayer()
@@ -534,14 +538,19 @@ do
     assert(server.events.OtherInput:Connect(function(player, value)
         otherCalls += value
     end))
+    unreliable.OnServerEvent:Fire(runtime:addPlayer(), 1, packet(compiled.events.Input, 0, 1, true))
+    assert(inputCalls == 0 and server:GetDiagnostics().events.Input.stale == 1,
+        "a new player cannot send generation zero before Hello")
     local validFirst = packet(compiled.events.Input, 1, 1, true)
     unreliable.OnServerEvent:Fire(first, 1, validFirst, "extra")
     unreliable.OnServerEvent:Fire(first, 1, validFirst)
     unreliable.OnServerEvent:Fire(first, 1, validFirst)
+    unreliable.OnServerEvent:Fire(first, 1, validFirst, nil)
     unreliable.OnServerEvent:Fire(second, 1, packet(compiled.events.Input, 1, 1, true))
     assert(inputCalls == 2, "wrong arity and duplicate frames cannot advance or dispatch")
     assert(server:GetDiagnostics().events.Input.invalidPayload == 1
-        and server:GetDiagnostics().events.Input.stale == 1)
+        and server:GetDiagnostics().events.Input.stale == 3,
+        "a stale plain serial is rejected before decoding trailing arguments")
 
     local malformedField = packet(compiled.events.Input, 1, 2, true)
     buffer.writeu8(malformedField, 11, 2)
@@ -661,7 +670,7 @@ do
     local client = assert(runtime.module.create(definition, { startupTimeoutSeconds = 3 }))
     local thread, result = beginStart(client)
     runtime:advance(2)
-    local _, _, remote = runtime:transport(compiled.descriptor, true)
+    local _, _, remote, unreliable = runtime:transport(compiled.descriptor, true)
     runtime:flush()
     assert(coroutine.status(thread) == "suspended" and #runtime.fires == 1)
     local guid = OrderedFrame.readHello(runtime.fires[1][2])
@@ -672,12 +681,20 @@ do
     remote.OnClientEvent:fire(0, assert(OrderedFrame.initialization("abcdefab-cdef-4000-8000-000000000099", 1)))
     assert(coroutine.status(thread) == "suspended")
     local initialization = assert(OrderedFrame.initialization(guid, 1))
+    remote.OnClientEvent:fire(0, runtime.fires[1][2])
+    remote.OnClientEvent:fire(0, initialization, nil)
+    unreliable.OnClientEvent:fire(0, initialization)
+    runtime:flush()
+    local counters = client:GetDiagnostics().counters
+    assert(coroutine.status(thread) == "suspended" and counters.invalidEndpoint == 1
+        and counters.invalidPayload == 2 and counters.wrongChannel == 1,
+        "only the matching reliable Init without extra arguments can finish startup")
     remote.OnClientEvent:fire(0, initialization)
     runtime:flush()
     assert(result.ok and result.failure == nil and coroutine.status(thread) == "dead")
     remote.OnClientEvent:fire(0, initialization)
     assert(client:GetDiagnostics().counters.stale == 2
-        and client:GetDiagnostics().counters.invalidPayload == 1)
+        and client:GetDiagnostics().counters.invalidPayload == 2)
     client:Destroy()
     assert(runtime.connections == 0 and next(runtime.timers) == nil)
 
@@ -711,6 +728,16 @@ do
         and cancelResult.failure.code == "Destroyed" and cancelRuntime.connections == 0
         and next(cancelRuntime.timers) == nil
         and cancelClient:GetDiagnostics().lastStartFailure == nil)
+
+    local stopped = ClientRuntime.create()
+    stopped:transport(compiled.descriptor, true)
+    local stoppedClient = assert(stopped.module.create(definition, { startupTimeoutSeconds = 3 }))
+    stopped.afterFire = function() stoppedClient:Destroy() end
+    local stoppedThread, stoppedResult = beginStart(stoppedClient)
+    assert(coroutine.status(stoppedThread) == "dead" and not stoppedResult.ok
+        and stoppedResult.failure.code == "Destroyed" and stopped.connections == 0
+        and next(stopped.timers) == nil and stoppedClient:GetDiagnostics().lastStartFailure == nil,
+        "destroying the client during Hello must not leave a new Init wait or timer")
 end
 
 print("PASS Relay.OrderedUnreliable framing, serial admission, initialization, and fan-out")

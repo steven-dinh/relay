@@ -282,6 +282,7 @@ do
         end
         return true
     end)
+    oldConnection:Disconnect()
     remote.OnServerEvent:Fire(player, 0, malformedDuplicate)
     assert(falseCalls == 1 and otherCalls == 0 and #runtime.fires == replies,
         "active identities suppress duplicates across methods before decoding or replying")
@@ -307,6 +308,17 @@ do
     remote.OnServerEvent:Fire(player, 0, leavingPacket)
     local leavingThread = runtime.threads[#runtime.threads]
     assert(coroutine.status(leavingThread) == "suspended")
+    local beforeEviction = otherCalls
+    for callId = 91, 154 do
+        remote.OnServerEvent:Fire(player, 0, makeRequest("Other", callId, guid, 1))
+    end
+    assert(otherCalls == beforeEviction + 64, "all 64 intervening calls must displace the active call from history")
+    local beforeReplay = server:GetDiagnostics().counters
+    local validations = runtime.validationCalls
+    remote.OnServerEvent:Fire(player, 0, makeRequest("Other", 90, guid, 2))
+    assert(server:GetDiagnostics().counters.busy == beforeReplay.busy + 1
+        and runtime.validationCalls == validations and server:GetDiagnostics().inFlight == 1,
+        "an active call still blocks cross-method replay after 64 newer identities")
     runtime:removePlayer(player)
     local before = #runtime.fires
     assert(coroutine.resume(leavingThread))
@@ -789,6 +801,74 @@ do
 end
 
 do
+    local token = assert(Definition.define({ name = "RpcRefusalScope", version = 1, events = {}, requests = {
+        Lookup = { id = 1, refusals = true, request = { { name = "item", type = "Instance", className = "Part" } },
+            response = { type = "boolean" } },
+    } }))
+    local runtime = ServerRuntime.new()
+    local player = runtime:addPlayer()
+    local settings = serverOptions()
+    local root, part = Roblox.Instance.new("Folder"), Roblox.Instance.new("Part")
+    root.Parent, part.Parent = NativeRuntime.World, root
+    settings.instanceRoot = root
+    settings.diagnostics = { traffic = true, reports = true }
+    local server = assert(runtime.server.create(token, settings))
+    assert(server:Start())
+    local method = Definition.get(token).requests.Lookup
+    local ok, body, sidecar = NativeRuntime.loadFrame().compile(method.request, "encode")(part)
+    assert(ok and sidecar == part)
+    local signal = runtime:remote().OnServerEvent
+    local function send(callId, ...)
+        local packet = assert(RpcFrame.wrap(1, method.id, callId, guid, body, false, 2, 1))
+        signal:Fire(player, 0, packet, ...)
+    end
+    part.Parent = NativeRuntime.World
+    for callId = 1, 7 do send(callId, part) end
+    send(8)
+    part.Parent = root
+    send(9, part)
+    local rejected = server:GetDiagnostics()
+    assert(#runtime.fires == 0 and runtime.validationCalls == 0 and rejected.counters.invalidPayload == 8
+        and rejected.reports.total == 9 and rejected.traffic.channels.Reliable.validatedRecords == 0,
+        "out-of-scope and missing references spend refusal work before decode without a second report or reply")
+    runtime.now += 1
+    send(9, part)
+    lastServerReply(runtime, player, 7)
+    local calls = 0
+    assert(server.requests.Lookup:Connect(function(sender, item)
+        assert(sender == player and item == part)
+        calls += 1
+        return true
+    end))
+    send(9, part)
+    send(10, nil)
+    assert(calls == 0 and #runtime.fires == 1, "valid refusals suppress replay and nil sidecars cannot reach a handler")
+    send(10, part)
+    assert(calls == 1 and #runtime.fires == 2, "invalid sidecars do not reserve the request identity")
+    local unwantedReply = assert(RpcFrame.wrap(3, method.id, 1, guid, nil, false, 2))
+    buffer.writeu8(unwantedReply, 1, 2)
+    local invalid = server:GetDiagnostics().counters.invalidPayload
+    signal:Fire(player, 0, unwantedReply)
+    assert(server:GetDiagnostics().counters.invalidPayload == invalid + 1 and #runtime.fires == 2,
+        "an unsolicited malformed response is harmless on an inbound-only server")
+    server:Destroy()
+
+    settings.inboundRate.endpoints = { [method.id] = { capacity = 1, refillPerSecond = 1 } }
+    server = assert(runtime.server.create(token, settings))
+    assert(server:Start())
+    signal = runtime:remote().OnServerEvent
+    calls = 0
+    assert(server.requests.Lookup:Connect(function() calls += 1; return true end))
+    send(11, table.unpack(table.create(17, part)))
+    send(12, part)
+    local counters = server:GetDiagnostics().counters
+    assert(calls == 0 and counters.invalidPayload == 1 and counters.endpointRate == 1,
+        "a known v2 request spends its endpoint token before rejecting excessive references")
+    server:Destroy()
+    root:Destroy()
+end
+
+do
     local directionDefinition = assert(Definition.define({ name = "RpcDirectionProof", version = 1,
         events = {}, requests = {
             Ask = { id = 1, direction = "ServerToClient", concurrency = 2, refusals = true,
@@ -811,6 +891,7 @@ do
     local player = serverRuntime:addPlayer()
     local settings = serverOptions()
     settings.instanceRoot = NativeRuntime.World
+    settings.diagnostics = { traffic = true }
     local server = assert(serverRuntime.server.create(directionDefinition, settings))
     local requestCount = 0
     for _ in directionCompiled.requests do requestCount += 1 end
@@ -824,7 +905,9 @@ do
 
     local clientRuntime = ClientRuntime.create()
     local _, _, clientRemote = clientRuntime:transport(directionCompiled.descriptor, false)
-    local client = assert(clientRuntime.module.create(directionDefinition, options))
+    local client = assert(clientRuntime.module.create(directionDefinition, {
+        startupTimeoutSeconds = 3, diagnostics = { traffic = true },
+    }))
     assert(client:Start())
     local askCalls = 0
     assert(client.requests.Ask:Connect(function(value)
@@ -901,6 +984,16 @@ do
     assert(clientLookupPending:Await().value == responsePart,
         "typed client-to-server Instance request and response values survive the full RPC route")
 
+    for _, side in { client, server } do
+        local traffic = side:GetDiagnostics().traffic
+        for _, id in { 4, 6 } do
+            local route = traffic.endpoints[id].channels.Reliable
+            assert(route.submittedRecords == 1 and route.sentRecords == 1
+                and route.submittedBytes == 13 and route.sentBytes == 13,
+                "Instance RPCs attribute the five-byte body and eight-unit reference to the method in both directions")
+        end
+    end
+
     local v2MalformedPending = assert(client.requests.ClientLookup:Request(5, requestPart))
     local v2Request = RpcFrame.peek(clientRuntime.fires[#clientRuntime.fires][2], true, false, 1)
     local validInstanceHeader = assert(RpcFrame.peek(serverReply.values[2], false, false, 1))
@@ -960,6 +1053,35 @@ do
         "first matching malformed response settles and releases the pending identity")
 
     local wrongPlayer = serverRuntime:addPlayer()
+    do
+        local timers = serverRuntime:activeTimers()
+        local call = assert(server.requests.Ask:Request(player, 5, 2))
+        local request = assert(RpcFrame.peek(serverRuntime.fires[#serverRuntime.fires].values[2], false))
+        local reply = assert(RpcFrame.wrap(3, request.methodId, request.callId, request.sessionGuid, nil, false, 2))
+        buffer.writeu8(reply, 1, 2) -- Complete response identity, missing success body.
+        local before = server:GetDiagnostics()
+        remote.OnServerEvent:Fire(wrongPlayer, 0, reply)
+        buffer.writeu16(reply, 2, directionCompiled.requests.Many.id)
+        remote.OnServerEvent:Fire(player, 0, reply)
+        buffer.writeu16(reply, 2, request.methodId)
+        buffer.writeu32(reply, 4, request.callId + 1)
+        remote.OnServerEvent:Fire(player, 0, reply)
+        buffer.writeu32(reply, 4, request.callId)
+        buffer.writestring(reply, 8, guid)
+        remote.OnServerEvent:Fire(player, 0, reply)
+        buffer.writestring(reply, 8, request.sessionGuid)
+        buffer.writeu8(reply, 1, 9)
+        remote.OnServerEvent:Fire(player, 0, reply)
+        assert(serverRuntime:activeTimers() == timers + 1, "only an identified reply can settle a call")
+        buffer.writeu8(reply, 1, 2)
+        remote.OnServerEvent:Fire(player, 0, reply)
+        assert(serverRuntime:activeTimers() == timers and call:Await().error.code == "InvalidResponse",
+            "a matching malformed response envelope must release the server call immediately")
+        local after = server:GetDiagnostics()
+        assert(after.counters.invalidPayload == before.counters.invalidPayload + 6
+            and after.traffic.channels.Reliable.validatedRecords == before.traffic.channels.Reliable.validatedRecords,
+            "rejected envelopes remain invalid and add no validated traffic")
+    end
     local correlatedPending = assert(server.requests.Ask:Request(player, 5, 2))
     local correlatedHeader = assert(RpcFrame.peek(serverRuntime.fires[#serverRuntime.fires].values[2],
         false, false, 0))
@@ -993,13 +1115,20 @@ do
     for _ = 1, 8 do
         local aggregatePlayer = serverRuntime:addPlayer()
         for index = 1, 8 do
+            local timeout = if #aggregatePending == 0 then 1 else 5
             aggregatePending[#aggregatePending + 1] = assert(
-                server.requests.Many:Request(aggregatePlayer, 5, index))
+                server.requests.Many:Request(aggregatePlayer, timeout, index))
         end
     end
     local overflowPlayer = serverRuntime:addPlayer()
     local aggregateOverflow, aggregateError = server.requests.Many:Request(overflowPlayer, 5, 1)
     assertError("RequestLimit", aggregateOverflow, aggregateError)
+    serverRuntime:advance(1)
+    assert(aggregatePending[1]:Await().error.code == "RequestTimeout")
+    aggregatePending[1]:Cancel()
+    local replacement = assert(server.requests.Many:Request(overflowPlayer, 5, 1))
+    assertError("RequestLimit", server.requests.Many:Request(overflowPlayer, 5, 2))
+    replacement:Cancel()
     for _, handle in aggregatePending do handle:Cancel() end
     local callsBeforeWindow = askCalls
     local firstInWindow
@@ -1031,6 +1160,33 @@ do
             Ask = { id = 1, direction = "ServerToClient", concurrency = 3,
                 request = { { name = "value", type = "u8" } }, response = { type = "boolean" } },
         } }))
+    for _, loss in { false, true } do
+        local runtime = ServerRuntime.new()
+        local first, second = runtime:addPlayer(), runtime:addPlayer()
+        local session = assert(runtime.server.create(retainedDefinition, serverOptions()))
+        assert(session:Start())
+        local signal = runtime:remote().OnServerEvent
+        runtime.afterFire = function(player, _, packet)
+            local header = assert(RpcFrame.peek(packet, false))
+            signal:Fire(player, 0, assert(RpcFrame.wrap(3, header.methodId, header.callId,
+                header.sessionGuid, nil, false, 2)))
+        end
+        local settled = assert(session.requests.Ask:Request(first, 5, 0))
+        runtime.afterFire = nil
+        assert(runtime:activeTimers() == 0 and settled:Await().error.code == "HandlerFailure",
+            "server ownership must be installed before a synchronous reply")
+        local calls = { assert(session.requests.Ask:Request(first, 5, 1)),
+            assert(session.requests.Ask:Request(first, 5, 2)), (assert(session.requests.Ask:Request(second, 5, 3))) }
+        assert(runtime:activeTimers() == 3)
+        if loss then runtime:remote():Destroy() else session:Destroy() end
+        assert(runtime:activeTimers() == 0)
+        runtime:advance(6)
+        for _, call in calls do
+            assert(call:Await().error.code == (if loss then "Disconnected" else "Destroyed"),
+                "teardown settles every peer with the original reason")
+        end
+        assert(settled:Await().error.code == "HandlerFailure")
+    end
     local serverRuntime = ServerRuntime.new()
     local server = assert(serverRuntime.server.create(retainedDefinition, serverOptions()))
     assert(server:Start())

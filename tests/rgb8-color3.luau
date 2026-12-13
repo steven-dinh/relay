@@ -1,6 +1,4 @@
 local roblox = require("@lune/roblox")
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local BatchFrame = require("../src/internal/BatchFrame")
 local Definition = require("../src/Definition")
 local NativeSchema = require("../src/internal/NativeSchema")
@@ -173,13 +171,7 @@ for _, invalidColor in {
 end
 
 local function loadCodecWithColor3(newColor3)
-	local environment = {}
-	for name, value in roblox do environment[name] = value end
-	environment.Color3 = { new = newColor3 }
-	return luau.load(fs.readFile("src/internal/NativeCodec.luau"), {
-		environment = environment,
-		injectGlobals = true,
-	})()
+	return support.loadNative({ Color3 = { new = newColor3 } })
 end
 
 local constructorCalls = 0

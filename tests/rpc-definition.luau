@@ -1,20 +1,5 @@
-local roblox = require("@lune/roblox")
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local Definition = require("../src/Definition")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-    environment = {
-        Vector2 = roblox.Vector2,
-        Vector3 = roblox.Vector3,
-        CFrame = roblox.CFrame,
-        require = function(path)
-            assert(path == "./CompositeCodec")
-            return CompositeCodec
-        end,
-    },
-    injectGlobals = true,
-})()
+local Frame = require("./support/NativeCodec").loadFrame()
 
 local function countKeys(value)
     local count = 0
@@ -350,6 +335,12 @@ invalid({ name = "MissingResponse", version = 1, events = {}, requests = {
 invalid({ name = "UnknownKey", version = 1, events = {}, requests = {
     Query = { id = 1, request = {}, response = { type = "boolean" }, delivery = "Unreliable" },
 } }, "closed request record", "requests.Query.delivery", "unknown key")
+invalid({ name = "DuplicateRequest", version = 1, events = {}, requests = {
+    Read = { id = 1, request = { requestField("n"), requestField("n") }, response = { type = "u8" } },
+} }, "duplicate request field", "requests.Read.request[2](n).name", "duplicate field name")
+invalid({ name = "ChildKey", version = 1, events = {}, requests = {
+    Read = { id = 1, request = {}, response = { type = "optional", value = { type = "boolean", extra = true } } },
+} }, "unknown response child key", "requests.Read.response.value.extra", "unknown key")
 local tooManyArguments = {}
 for index = 1, 9 do tooManyArguments[index] = requestField("arg" .. index) end
 invalid({ name = "Arity", version = 1, events = {}, requests = {

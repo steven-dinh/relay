@@ -1,9 +1,6 @@
 local roblox = require("@lune/roblox")
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local Definition = require("../src/Definition")
 local Schema = require("../src/Schema")
-local CompositeCodec = require("../src/internal/CompositeCodec")
 local RpcFrame = require("../src/internal/RpcFrame")
 local ClientRuntime = require("./support/ClientRuntime")
 local ServerRuntime = require("./support/ServerRuntime")
@@ -15,19 +12,7 @@ local colorApi = {
         return roblox.Color3.new(red, green, blue)
     end,
 }
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-    environment = {
-        Vector2 = roblox.Vector2,
-        Vector3 = roblox.Vector3,
-        CFrame = roblox.CFrame,
-        Color3 = colorApi,
-        require = function(path)
-            assert(path == "./CompositeCodec")
-            return CompositeCodec
-        end,
-    },
-    injectGlobals = true,
-})()
+local Frame = require("./support/NativeCodec").loadFrame({ Color3 = colorApi })
 
 local function valid(spec, label)
     local definition, problem = Definition.define(spec)

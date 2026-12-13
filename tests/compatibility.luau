@@ -1,23 +1,8 @@
-local roblox = require("@lune/roblox")
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local Definition = require("../src/Definition")
 local BatchFrame = require("../src/internal/BatchFrame")
 local RpcFrame = require("../src/internal/RpcFrame")
 local ReadinessFrame = require("../src/internal/ReadinessFrame")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		require = function(path)
-			assert(path == "./CompositeCodec")
-			return CompositeCodec
-		end,
-	},
-	injectGlobals = true,
-})()
+local Frame = require("./support/NativeCodec").loadFrame()
 
 -- Legacy descriptor and frame fixtures recorded from published v0.2.0
 -- (60d4eb80e4307b7170a352efea0e910573c7b2fa).

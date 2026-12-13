@@ -1,3 +1,4 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
 local Definition = require(if script then script.Parent.Parent.Definition else "../Definition")
 local Diagnostics = require(if script then script.Parent.Diagnostics else "./Diagnostics")
 
@@ -6,13 +7,9 @@ local MAXIMUM_RATE = 60
 local MINIMUM_RATE = 0.1
 local MAXIMUM_KEEPALIVE = 60
 local MAXIMUM_EPSILON = 1_000_000
-local REFERENCE_BYTES = 8
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
 
-local function recordReport(owner, reason, endpointId, delivery)
-	if owner == nil or not owner.alive then return end
-	local diagnostics = owner.diagnostics
-	if diagnostics ~= nil then Diagnostics.report(diagnostics, reason, endpointId, delivery) end
-end
+local recordReport = Diagnostics.reportQueued
 
 local function recordSubmitted(owner, record, snapshot)
 	if owner == nil or not owner.alive then return end
@@ -28,7 +25,7 @@ local function recordSent(owner, endpointId, delivery, packet, references, hando
 	local diagnostics = owner.diagnostics
 	if diagnostics == nil or diagnostics.traffic == nil or handoffs <= 0 then return end
 	local endpointBytes = buffer.len(packet) + (if references == nil then 0 else references.n) * REFERENCE_BYTES
-	Diagnostics.recordSentSingle(diagnostics, endpointId, delivery, endpointBytes + 8,
+	Diagnostics.recordSentSingle(diagnostics, endpointId, delivery, endpointBytes + Limits.ORDERED_OVERHEAD_BYTES,
 		endpointBytes, handoffs, recipientCount)
 end
 
@@ -199,8 +196,8 @@ local function sameSnapshot(record, left, right)
 		end
 		offset += 4
 	end
-	for offset = offset, length - 1 do
-		if buffer.readu8(leftBody, offset) ~= buffer.readu8(rightBody, offset) then
+	for tail = offset, length - 1 do
+		if buffer.readu8(leftBody, tail) ~= buffer.readu8(rightBody, tail) then
 			return false
 		end
 	end

@@ -1,7 +1,12 @@
-local MAXIMUM_ALLOWLIST_VALUES = 32
+local Descriptor = require(if script then script.Parent.Descriptor else "./Descriptor")
+local ALLOWED_KEYS = require(if script then script.Parent.SchemaKeys else "./SchemaKeys").native
+
+local Layout = require(if script then script.Parent.NativeLayout else "./NativeLayout")
+local FIXED_BYTES = Layout.FIXED_BYTES
+local MAXIMUM_ALLOWLIST_VALUES = Layout.MAXIMUM_ALLOWLIST_VALUES
 local MAXIMUM_FONT_FAMILY_BYTES = 256
 local MAXIMUM_SEQUENCE_KEYPOINTS = 20
-local MINIMUM_SEQUENCE_KEYPOINTS = 2
+local MINIMUM_SEQUENCE_KEYPOINTS = Layout.MINIMUM_SEQUENCE_KEYPOINTS
 local MAXIMUM_LABEL_BYTES = 1_024
 local MAXIMUM_I32 = 2_147_483_647
 local MINIMUM_I32 = -2_147_483_648
@@ -9,41 +14,7 @@ local MAXIMUM_I16 = 32_767
 local MINIMUM_I16 = -32_768
 local MINIMUM_DATE_MILLISECONDS = -17_987_443_200_000
 local MAXIMUM_DATE_MILLISECONDS = 253_402_300_799_999
-local densityBytes = buffer.create(4)
-buffer.writef32(densityBytes, 0, 0.0001)
-local FLOAT32_MINIMUM_DENSITY = buffer.readf32(densityBytes, 0)
-
-local function keys(...)
-    local result = {}
-    for _, key in { ... } do result[key] = true end
-    return table.freeze({ allowed = table.freeze(result), maximumCount = select("#", ...) })
-end
-
-local ALLOWED_KEYS = table.freeze({
-    robloxEnum = keys("type", "values"),
-    UDim = keys("type", "minimumScale", "maximumScale", "minimumOffset", "maximumOffset"),
-    UDim2 = keys("type", "minimumScale", "maximumScale", "minimumOffset", "maximumOffset"),
-    NumberRange = keys("type", "minimum", "maximum"),
-    Rect = keys("type", "minimum", "maximum"),
-    BrickColor = keys("type", "values"),
-    Vector2int16 = keys("type", "minimum", "maximum"),
-    Vector3int16 = keys("type", "minimum", "maximum"),
-    NumberSequence = keys("type", "maximumKeypoints", "minimum", "maximum", "maximumEnvelope"),
-    ColorSequence = keys("type", "maximumKeypoints"),
-    Color3RGB8 = keys("type"),
-    NumberSequenceKeypoint = keys("type", "minimum", "maximum", "maximumEnvelope"),
-    ColorSequenceKeypoint = keys("type"),
-    TweenInfo = keys("type", "maximumTime", "maximumDelayTime", "maximumRepeatCount", "allowInfiniteRepeat"),
-    DateTime = keys("type", "minimum", "maximum"),
-    Ray = keys("type", "minimum", "maximum", "maximumDirectionMagnitude"),
-    Axes = keys("type"),
-    Faces = keys("type"),
-    Region3 = keys("type", "minimum", "maximum"),
-    Region3int16 = keys("type", "minimum", "maximum"),
-    PhysicalProperties = keys("type"),
-    Font = keys("type", "families"),
-    PathWaypoint = keys("type", "minimum", "maximum", "maximumLabelBytes"),
-})
+local FLOAT32_MINIMUM_DENSITY = Layout.MINIMUM_PHYSICAL_DENSITY
 
 local function policy(...)
     local values = table.create(select("#", ...) / 2)
@@ -75,15 +46,7 @@ local function integerInRange(value, minimum, maximum)
     return finite(value) and value % 1 == 0 and value >= minimum and value <= maximum
 end
 
-local function floatToken(value)
-    local bytes = buffer.create(8)
-    buffer.writef64(bytes, 0, canonicalZero(value))
-    return string.format("%08x%08x", buffer.readu32(bytes, 4), buffer.readu32(bytes, 0))
-end
-
-local function integerToken(value)
-    return string.format("%.0f", if value == 0 then 0 else value)
-end
+local floatToken, integerToken = Descriptor.numberToken, Descriptor.integerToken
 
 local function stringToken(value)
     return tostring(#value) .. ":" .. value
@@ -262,19 +225,18 @@ local function compile(source)
     local kind = rawget(source, "type")
     if type(kind) ~= "string" or ALLOWED_KEYS[kind] == nil then return nil, ".type", "unsupported native shape type" end
     local parts, fields = {}, {}
-    local minimumBytes, maximumBytes, maximumDepth, maximumElements
+    local minimumBytes, maximumBytes = FIXED_BYTES[kind], FIXED_BYTES[kind]
+    local maximumDepth, maximumElements = 0, 1
 
     if kind == "robloxEnum" then
         local values, enumType, enumFamily, enumParts = enumValues(source)
         if values == nil then return nil, enumType, enumFamily end
         parts = enumParts
         fields.values, fields.enumType, fields.enumFamily = values, enumType, enumFamily
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 4, 4, 0, 1
     elseif kind == "BrickColor" then
         local values, colorParts, reason = brickColors(source)
         if values == nil then return nil, colorParts, reason end
         parts, fields.values = colorParts, values
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 2, 2, 0, 1
     elseif kind == "UDim" or kind == "UDim2" then
         local minScale, maxScale, suffix, reason = readFloatPair(source, "minimumScale", "maximumScale")
         if minScale == nil then return nil, suffix, reason end
@@ -285,26 +247,21 @@ local function compile(source)
         fields.minimumScale, fields.maximumScale = minScale, maxScale
         fields.minimumOffset, fields.maximumOffset = minOffset, maxOffset
         parts = { floatToken(minScale), floatToken(maxScale), integerToken(minOffset), integerToken(maxOffset) }
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = if kind == "UDim" then 12 else 24, if kind == "UDim" then 12 else 24, 0, 1
     elseif kind == "NumberRange" then
         local minimum, maximum, suffix, reason = readFloatPair(source, "minimum", "maximum")
         if minimum == nil then return nil, suffix, reason end
         fields.minimum, fields.maximum = minimum, maximum
         parts = { floatToken(minimum), floatToken(maximum) }
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 16, 16, 0, 1
     elseif kind == "Rect" then
         local minimum, maximum, suffix, reason, boundParts = readScalarBounds(source, nil, nil, false)
         if minimum == nil then return nil, suffix, reason end
         fields.minimum, fields.maximum = minimum, maximum
         parts = boundParts
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 32, 32, 0, 1
     elseif kind == "Vector2int16" or kind == "Vector3int16" or kind == "Region3int16" then
         local minimum, maximum, suffix, reason, vectorParts = readScalarBounds(source, MINIMUM_I16, MAXIMUM_I16, true)
         if minimum == nil then return nil, suffix, reason end
         fields.minimum, fields.maximum = minimum, maximum
         parts = vectorParts
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = if kind == "Vector2int16" then 4 else if kind == "Vector3int16" then 6 else 12,
-            if kind == "Vector2int16" then 4 else if kind == "Vector3int16" then 6 else 12, 0, 1
     elseif kind == "NumberSequence" or kind == "ColorSequence" then
         local maximumKeypoints = rawget(source, "maximumKeypoints")
         if not integerInRange(maximumKeypoints, MINIMUM_SEQUENCE_KEYPOINTS, MAXIMUM_SEQUENCE_KEYPOINTS) then
@@ -321,10 +278,10 @@ local function compile(source)
             if maximumEnvelope < 0 then return nil, ".maximumEnvelope", "must be greater than or equal to zero" end
             fields.minimum, fields.maximum, fields.maximumEnvelope = minimum, maximum, maximumEnvelope
             parts[#parts + 1], parts[#parts + 2], parts[#parts + 3] = floatToken(minimum), floatToken(maximum), floatToken(maximumEnvelope)
-            minimumBytes, maximumBytes = 1 + MINIMUM_SEQUENCE_KEYPOINTS * 24, 1 + maximumKeypoints * 24
-        else
-            minimumBytes, maximumBytes = 1 + MINIMUM_SEQUENCE_KEYPOINTS * 32, 1 + maximumKeypoints * 32
         end
+        local pointBytes = if kind == "NumberSequence" then FIXED_BYTES.NumberSequenceKeypoint
+            else FIXED_BYTES.ColorSequenceKeypoint
+        minimumBytes, maximumBytes = 1 + MINIMUM_SEQUENCE_KEYPOINTS * pointBytes, 1 + maximumKeypoints * pointBytes
         maximumDepth, maximumElements = 1, 1 + maximumKeypoints
     elseif kind == "NumberSequenceKeypoint" then
         local minimum, maximum, suffix, reason = readFloatPair(source, "minimum", "maximum")
@@ -335,12 +292,8 @@ local function compile(source)
         if maximumEnvelope < 0 then return nil, ".maximumEnvelope", "must be greater than or equal to zero" end
         fields.minimum, fields.maximum, fields.maximumEnvelope = minimum, maximum, maximumEnvelope
         parts = { floatToken(minimum), floatToken(maximum), floatToken(maximumEnvelope) }
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 24, 24, 0, 1
     elseif kind == "Color3RGB8" then
         parts = { "1" }
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 3, 3, 0, 1
-    elseif kind == "ColorSequenceKeypoint" then
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 32, 32, 0, 1
     elseif kind == "TweenInfo" then
         local maximumTime, suffix, reason = readFloat(source, "maximumTime", ".maximumTime")
         if maximumTime == nil then return nil, suffix, reason end
@@ -358,7 +311,6 @@ local function compile(source)
         fields.maximumRepeatCount, fields.allowInfiniteRepeat = maximumRepeatCount, allowInfiniteRepeat
         parts = { floatToken(maximumTime), floatToken(maximumDelayTime), integerToken(maximumRepeatCount), if allowInfiniteRepeat then "1" else "0" }
         fields.enumPolicies = addPolicies(parts, "EasingStyle", "EasingDirection")
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 29, 29, 0, 1
     elseif kind == "DateTime" then
         local minimum, maximum, suffix, reason = readFloatPair(source, "minimum", "maximum")
         if minimum == nil then return nil, suffix, reason end
@@ -366,7 +318,6 @@ local function compile(source)
         if not integerInRange(maximum, MINIMUM_DATE_MILLISECONDS, MAXIMUM_DATE_MILLISECONDS) then return nil, ".maximum", "must be an in-range integer Unix millisecond value" end
         fields.minimum, fields.maximum = minimum, maximum
         parts = { integerToken(minimum), integerToken(maximum) }
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 8, 8, 0, 1
     elseif kind == "Ray" then
         local minimum, maximum, suffix, reason, boundParts = readScalarBounds(source, nil, nil, false)
         if minimum == nil then return nil, suffix, reason end
@@ -377,31 +328,23 @@ local function compile(source)
         fields.minimum, fields.maximum = minimum, maximum
         fields.maximumDirectionMagnitude = maximumDirectionMagnitude
         parts = { boundParts[1], boundParts[2], floatToken(maximumDirectionMagnitude) }
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 48, 48, 0, 1
-    elseif kind == "Axes" then
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 1, 1, 0, 1
-    elseif kind == "Faces" then
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 1, 1, 0, 1
     elseif kind == "Region3" then
         local minimum, maximum, suffix, reason, boundParts = readScalarBounds(source, nil, nil, false)
         if minimum == nil then return nil, suffix, reason end
         fields.minimum, fields.maximum = minimum, maximum
         parts = boundParts
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 48, 48, 0, 1
     elseif kind == "PhysicalProperties" then
         parts = {
             floatToken(FLOAT32_MINIMUM_DENSITY), floatToken(100), floatToken(0), floatToken(2),
             floatToken(0), floatToken(1), floatToken(0), floatToken(100), floatToken(0), floatToken(100),
             floatToken(0), floatToken(1),
         }
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 48, 48, 0, 1
     elseif kind == "Font" then
         local families, familyParts, reason = fontFamilies(source)
         if families == nil then return nil, familyParts, reason end
         fields.families = families
         parts = familyParts
         fields.enumPolicies = addPolicies(parts, "FontWeight", "FontStyle")
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 9, 9, 0, 1
     elseif kind == "PathWaypoint" then
         local minimum, maximum, suffix, reason, boundParts = readScalarBounds(source, nil, nil, false)
         if minimum == nil then return nil, suffix, reason end
@@ -411,7 +354,8 @@ local function compile(source)
         fields.maximumLabelBytes = maximumLabelBytes
         parts = { boundParts[1], boundParts[2], integerToken(maximumLabelBytes) }
         fields.enumPolicies = addPolicies(parts, "PathWaypointAction")
-        minimumBytes, maximumBytes, maximumDepth, maximumElements = 30, 30 + maximumLabelBytes, 0, 1
+        minimumBytes = Layout.PATH_WAYPOINT_HEADER_BYTES
+        maximumBytes = minimumBytes + maximumLabelBytes
     end
 
     return compileResult(kind, minimumBytes, maximumBytes, maximumDepth, maximumElements, parts, fields)

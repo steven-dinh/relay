@@ -1,4 +1,6 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
 local Definition = require(if script then script.Parent.Parent.Definition else "../Definition")
+local Queue = require(if script then script.Parent.QueueLifecycle else "./QueueLifecycle")
 local BatchFrame = require(if script then script.Parent.BatchFrame else "./BatchFrame")
 local Diagnostics = require(if script then script.Parent.Diagnostics else "./Diagnostics")
 
@@ -6,13 +8,13 @@ local snapshotEncode = BatchFrame.snapshotEncode
 local MAXIMUM_LANES = 4
 local MAXIMUM_KEYS = 64
 local MAXIMUM_BODY_BYTES = 16_384
-local MAXIMUM_RECORDS = 32
-local MAXIMUM_REFERENCES = 16
-local REFERENCE_BYTES = 8
+local MAXIMUM_RECORDS = Limits.MAXIMUM_BATCH_RECORDS
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
 local REFERENCE_CODEC_VERSION = 4
 local MAXIMUM_INDEPENDENT_RECIPIENTS = 64
-local RELIABLE_LIMIT = 8_192
-local UNRELIABLE_LIMIT = 900
+local RELIABLE_LIMIT = Limits.RELIABLE_BYTES
+local UNRELIABLE_LIMIT = Limits.UNRELIABLE_BYTES
 local MAXIMUM_AGE = 1
 local MINIMUM_BUDGET_RETRY = 1 / 60
 local flush, scheduleNextService, scheduleIndependentService, scheduleBudgetRetry, recordIndependentExpiry
@@ -21,28 +23,10 @@ local function finite(value)
 	return type(value) == "number" and value == value and math.abs(value) ~= math.huge
 end
 
-local REPORT_ZERO = table.freeze({
-	reliableHandoffs = 0,
-	unreliableHandoffs = 0,
-	logicalHandoffs = 0,
-	selected = 0,
-	remaining = 0,
-	expired = 0,
-})
+local REPORT_ZERO = Queue.ZERO_REPORT
 local EMPTY_RECIPIENTS = table.freeze({})
-
-local function makeReport(reliable, unreliable, logical, selected, remaining, expired, recipients)
-	local report = {
-		reliableHandoffs = reliable,
-		unreliableHandoffs = unreliable,
-		logicalHandoffs = logical,
-		selected = selected,
-		remaining = remaining,
-		expired = expired,
-	}
-	if recipients ~= nil then report.recipients = recipients end
-	return table.freeze(report)
-end
+local makeReport = Queue.report
+local recordReport = Diagnostics.reportQueued
 
 local function pendingReport(record)
 	return makeReport(0, 0, 0, 0, record.pendingKeys, 0)
@@ -60,12 +44,9 @@ local function priorityRank(value)
 end
 
 local function cancelTimer(record)
-	local timer = record.timer
-	if timer == nil then return end
-	record.timer = nil
+	if record.timer == nil then return end
 	record.expiryOnly = nil
-	record.timerGeneration += 1
-	pcall(task.cancel, timer)
+	Queue.cancelTimer(record, task.cancel)
 end
 
 local function removeLane(owner, record)
@@ -128,11 +109,7 @@ local function closeLane(record, owner, problem)
 	if lastFlush ~= nil and lastFlush.report.recipients ~= nil and #lastFlush.report.recipients > 0 then
 		local report = table.clone(lastFlush.report)
 		report.recipients = EMPTY_RECIPIENTS
-		record.lastFlush = table.freeze({
-			ok = lastFlush.ok,
-			error = lastFlush.error,
-			report = table.freeze(report),
-		})
+		record.lastFlush = Queue.result(lastFlush.ok, lastFlush.error, table.freeze(report))
 	end
 	record.owner = nil
 	record.state = "Destroyed"
@@ -141,19 +118,6 @@ end
 
 local function terminalError(owner)
 	return owner.terminalError or Definition.error("Destroyed")
-end
-
-local function recordReport(owner, reason, endpointId, delivery)
-	if owner == nil or not owner.alive then return end
-	local diagnostics = owner.diagnostics
-	if diagnostics ~= nil then Diagnostics.report(diagnostics, reason, endpointId, delivery) end
-end
-
-local function recordSubmitted(owner, endpointId, delivery, bytes)
-	if owner == nil or not owner.alive then return end
-	local diagnostics = owner.diagnostics
-	if diagnostics == nil or diagnostics.traffic == nil then return end
-	Diagnostics.recordSubmitted(diagnostics, endpointId, delivery, bytes)
 end
 
 local function failLifecycle(record, owner)
@@ -538,8 +502,7 @@ recordIndependentExpiry = function(record, expired)
 		end
 	end
 	table.freeze(recipients)
-	record.lastFlush = table.freeze({ ok = true, error = nil, report = makeReport(0, 0, 0, 0,
-		record.pendingKeys, expired, recipients) })
+	record.lastFlush = Queue.result(true, nil, makeReport(0, 0, 0, 0, record.pendingKeys, expired, recipients))
 end
 
 local function flushIndependent(record, owner, now, expired)
@@ -674,7 +637,7 @@ local function flushIndependent(record, owner, now, expired)
 	for _ in selectedKeys do selectedCount += 1 end
 	local finalReport = makeReport(reliableHandoffs, unreliableHandoffs, logicalHandoffs,
 		selectedCount, record.pendingKeys, expired, recipientReports)
-	local result = table.freeze({ ok = failed == nil, error = failed, report = finalReport })
+	local result = Queue.result(failed == nil, failed, finalReport)
 	if record.owner == owner and record.state ~= "Destroyed" then
 		owner.flushOwner = nil
 		record.state = "Open"
@@ -829,7 +792,7 @@ local function submit(record, eventName, key, priority, ...)
 	record.pendingBodyBytes += retainedBodyBytes - previousBodyBytes
 	owner.stateBytes += retainedBodyBytes - previousBodyBytes
 	if not wasPending then record.pendingKeys += 1 end
-	recordSubmitted(owner, endpointId, event.delivery, retainedBodyBytes)
+	Diagnostics.submitQueued(owner, endpointId, event.delivery, retainedBodyBytes)
 
 	if not hadPending or record.timer == nil or record.expiryOnly then
 		if record.independent and record.expiryOnly and record.serviceDeadline ~= nil then
@@ -892,8 +855,7 @@ flush = function(record)
 	local reliableCount, unreliableCount = #reliableBodies, #unreliableBodies
 	reliablePacketBytes = if reliableCount > 0 then reliablePacketBytes else 0
 	unreliablePacketBytes = if unreliableCount > 0 then unreliablePacketBytes else 0
-	local audience = if record.deferOutbound and record.audience ~= nil
-		then table.clone(record.audience) else record.audience
+	local audience = record.audience
 	local refusal
 	if record.broadcast and selected > 0 then
 		local resolved, resolveProblem = owner.resolveBroadcastAudience()
@@ -917,7 +879,7 @@ flush = function(record)
 		table.clear(unreliableSlots)
 		owner.flushOwner = nil
 		local finalReport = makeReport(0, 0, 0, 0, record.pendingKeys, expired)
-		local result = table.freeze({ ok = false, error = refusal, report = finalReport })
+		local result = Queue.result(false, refusal, finalReport)
 		record.lastFlush = result
 		if record.deferOutbound then
 			scheduleBudgetRetry(record, owner, reliablePacketBytes + unreliablePacketBytes)
@@ -929,7 +891,6 @@ flush = function(record)
 	end
 	for _, slot in reliableSlots do clearPending(owner, record, slot) end
 	for _, slot in unreliableSlots do clearPending(owner, record, slot) end
-	local remaining = record.pendingKeys
 	local reliablePacket, reliableReferences
 	if reliableCount > 0 then reliablePacket, reliableReferences = BatchFrame.wrap(2, reliableBodies, RELIABLE_LIMIT) end
 	local unreliablePacket, unreliableReferences
@@ -979,8 +940,8 @@ flush = function(record)
 	table.clear(reliableSlots)
 	table.clear(unreliableSlots)
 	reliableBodies, unreliableBodies, reliableSlots, unreliableSlots = nil, nil, nil, nil
-	local finalReport = makeReport(reliableHandoffs, unreliableHandoffs, logicalHandoffs, selected, remaining, expired)
-	local result = table.freeze({ ok = failed == nil, error = failed, report = finalReport })
+	local finalReport = makeReport(reliableHandoffs, unreliableHandoffs, logicalHandoffs, selected, record.pendingKeys, expired)
+	local result = Queue.result(failed == nil, failed, finalReport)
 	if record.owner == owner and record.state ~= "Destroyed" then
 		owner.flushOwner = nil
 		record.state = "Open"
@@ -996,11 +957,12 @@ flush = function(record)
 end
 
 local function create(owner, audience, flushAfter, deferOutbound, broadcast, independent)
-	local alive, problem = owner.check()
-	if not alive then return nil, problem end
-	if independent and (audience == nil or #audience < 1 or #audience > MAXIMUM_INDEPENDENT_RECIPIENTS) then
+	if (deferOutbound or independent) and (audience == nil or #audience == 0
+		or (independent and #audience > MAXIMUM_INDEPENDENT_RECIPIENTS)) then
 		return nil, Definition.error("InvalidAudience")
 	end
+	local alive, problem = owner.check()
+	if not alive then return nil, problem end
 	if owner.states == nil then
 		owner.states = {}
 		owner.stateKeys = 0
@@ -1143,20 +1105,15 @@ local function prune(owner, player)
 			end
 		else
 			local audience = record.audience
-			if audience ~= nil then
-				local write = 1
-				local removed = false
-				for read = 1, #audience do
-					local current = audience[read]
-					if current ~= player then
-						audience[write] = current
-						write += 1
-					else
-						removed = true
-					end
+			local index = if audience ~= nil then table.find(audience, player) else nil
+			if index ~= nil then
+				-- Preserve the in-flight iteration order when a recipient leaves during FireClient.
+				if owner.flushOwner == record then
+					audience = table.clone(audience)
+					record.audience = audience
 				end
-				for index = #audience, write, -1 do audience[index] = nil end
-				if removed and record.deferOutbound then
+				table.remove(audience, index)
+				if record.deferOutbound then
 					if #audience == 0 then
 						closeLane(record, owner, Definition.error("QueueClosed"))
 					elseif record.pendingKeys == 0 then

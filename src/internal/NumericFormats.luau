@@ -1,5 +1,16 @@
 local MAXIMUM_F64 = 1.7976931348623157e308
 
+local INTEGERS = table.freeze({
+	u8 = table.freeze({ minimum = 0, maximum = 255, width = 1 }),
+	i8 = table.freeze({ minimum = -128, maximum = 127, width = 1 }),
+	u16 = table.freeze({ minimum = 0, maximum = 65_535, width = 2 }),
+	i16 = table.freeze({ minimum = -32_768, maximum = 32_767, width = 2 }),
+	u24 = table.freeze({ minimum = 0, maximum = 16_777_215, width = 3 }),
+	i24 = table.freeze({ minimum = -8_388_608, maximum = 8_388_607, width = 3 }),
+	u32 = table.freeze({ minimum = 0, maximum = 4_294_967_295, width = 4 }),
+	i32 = table.freeze({ minimum = -2_147_483_648, maximum = 2_147_483_647, width = 4 }),
+})
+
 local FORMATS = table.freeze({
 	f16 = table.freeze({ exponentBits = 5, fractionBits = 10, bias = 15, minimumExponent = -14,
 		maximumExponent = 15, maximum = 65_504, width = 2 }),
@@ -7,6 +18,17 @@ local FORMATS = table.freeze({
 		maximumExponent = 31, maximum = 4_294_950_912, width = 3 }),
 	f64 = table.freeze({ width = 8, maximum = MAXIMUM_F64 }),
 })
+
+local function readu24(value, offset)
+	return buffer.readu8(value, offset) + buffer.readu8(value, offset + 1) * 256
+		+ buffer.readu8(value, offset + 2) * 65_536
+end
+
+local function writeu24(output, offset, value)
+	buffer.writeu8(output, offset, value % 256)
+	buffer.writeu8(output, offset + 1, math.floor(value / 256) % 256)
+	buffer.writeu8(output, offset + 2, math.floor(value / 65_536) % 256)
+end
 
 local function finite(value)
 	return type(value) == "number" and value == value and value > -math.huge and value < math.huge
@@ -127,9 +149,7 @@ local function compile(shape, mode)
 			if format.width == 2 then
 				bits = buffer.readu16(state.value, offset)
 			else
-				bits = buffer.readu8(state.value, offset)
-				bits += buffer.readu8(state.value, offset + 1) * 256
-				bits += buffer.readu8(state.value, offset + 2) * 65_536
+				bits = readu24(state.value, offset)
 			end
 			value = decodeBits(format, bits)
 			if value == nil then return false end
@@ -148,9 +168,7 @@ local function compile(shape, mode)
 			if format.width == 2 then
 				buffer.writeu16(output, offset, bits)
 			else
-				buffer.writeu8(output, offset, bits % 256)
-				buffer.writeu8(output, offset + 1, math.floor(bits / 256) % 256)
-				buffer.writeu8(output, offset + 2, math.floor(bits / 65_536) % 256)
+				writeu24(output, offset, bits)
 			end
 		end
 		return offset + format.width
@@ -159,4 +177,11 @@ local function compile(shape, mode)
 	return table.freeze({ normalize = normalize, read = read, write = write })
 end
 
-return table.freeze({ formats = FORMATS, schema = schema, compile = compile })
+return table.freeze({
+	integers = INTEGERS,
+	formats = FORMATS,
+	readu24 = readu24,
+	writeu24 = writeu24,
+	schema = schema,
+	compile = compile,
+})

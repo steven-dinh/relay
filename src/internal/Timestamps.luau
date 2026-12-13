@@ -4,6 +4,15 @@ local function finite(value)
 	return type(value) == "number" and value == value and value > -math.huge and value < math.huge
 end
 
+local function monotonic(clock: () -> number)
+	local last = -math.huge
+	return function()
+		local now = clock()
+		if now > last then last = now end
+		return last
+	end
+end
+
 local function sample()
 	local ok, value = pcall(function()
 		if workspace == nil then workspace = game:GetService("Workspace") end
@@ -21,4 +30,4 @@ local function normalize(value, window, now)
 	return math.min(value, now)
 end
 
-return table.freeze({ sample = sample, normalize = normalize })
+return table.freeze({ monotonic = monotonic, sample = sample, normalize = normalize })

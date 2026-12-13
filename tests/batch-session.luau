@@ -1,20 +1,8 @@
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
-local roblox = require("@lune/roblox")
 local Definition = require("../src/Definition")
 local BatchFrame = require("../src/internal/BatchFrame")
 local ServerRuntime = require("./support/ServerRuntime")
 local ClientRuntime = require("./support/ClientRuntime")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		require = function(path) assert(path == "./CompositeCodec"); return CompositeCodec end,
-	},
-	injectGlobals = true,
-})()
+local Frame = require("./support/NativeCodec").loadFrame()
 
 local definition = assert(Definition.define({
 	name = "BatchSessionProof", version = 1,
@@ -437,7 +425,9 @@ end
 
 -- Kind 2 accepts only State capabilities; Unreliable FIFO remains kind 1 on either channel.
 do
-	local runtime, server, player, _, _, reliable, unreliable = serverSetup()
+	local runtime, server, player, _, _, reliable, unreliable = serverSetup({
+		inboundRate = options.inboundRate, diagnostics = { traffic = true, reports = true },
+	})
 	local firstCalls, stateCalls, unreliableCalls = 0, 0, 0
 	assert(server.events.First:Connect(function() firstCalls += 1 end))
 	assert(server.events.StateInput:Connect(function(sender, value)
@@ -447,7 +437,13 @@ do
 	assert(server.events.UnreliableInput:Connect(function() unreliableCalls += 1 end))
 	reliable.OnServerEvent:Fire(player, 0, envelope(2, { body("First", 1) }))
 	reliable.OnServerEvent:Fire(player, 0, envelope(2, { body("StateInput", 8) }))
-	reliable.OnServerEvent:Fire(player, 0, envelope(1, { body("UnreliableInput", 9) }))
+	local validations = runtime.validationCalls
+	reliable.OnServerEvent:Fire(player, 0, envelope(1, { body("First", 2), body("UnreliableInput", 9) }))
+	local rejected = server:GetDiagnostics()
+	assert(runtime.validationCalls == validations and rejected.traffic.endpoints[1].channels.Reliable.receivedPackets == 0
+		and rejected.reports.entries[2].reason == "WrongChannel"
+		and rejected.reports.entries[2].endpointId == compiled.events.UnreliableInput.id,
+		"a late metadata failure names the offending endpoint without decoding or attributing the prefix")
 	unreliable.OnServerEvent:Fire(player, 0,
 		envelope(1, { body("UnreliableInput", 9) }, "Unreliable"))
 	assert(firstCalls == 0 and stateCalls == 1 and unreliableCalls == 1)
@@ -459,8 +455,8 @@ do
 	server:Destroy()
 end
 
--- Declared valid counts are fully charged before malformed framing and do not refund admission.
-do
+-- The routing ceiling applies before the declared count can spend further admission.
+for _, case in { { length = 3 }, { length = 8_193 }, { length = 3, extra = 17 } } do
 	local limited = {
 		inboundRate = {
 			perPlayer = { capacity = 2, refillPerSecond = 1 },
@@ -470,15 +466,21 @@ do
 	local runtime, server, player, _, _, reliable = serverSetup(limited)
 	local calls = 0
 	assert(server.events.ImmediateInput:Connect(function() calls += 1 end))
-	local malformed = buffer.create(3)
+	local malformed = buffer.create(case.length)
 	buffer.writeu8(malformed, 0, 2)
 	buffer.writeu8(malformed, 1, 1)
 	buffer.writeu8(malformed, 2, 2)
-	reliable.OnServerEvent:Fire(player, 0, malformed)
-	assert(server:GetDiagnostics().counters.invalidPayload == 1 and calls == 0)
+	local validations = runtime.validationCalls
+	reliable.OnServerEvent:Fire(player, 0, malformed, table.unpack({}, 1, case.extra or 0))
+	assert(server:GetDiagnostics().counters.invalidPayload == 1 and calls == 0 and runtime.validationCalls == validations)
 	reliable.OnServerEvent:Fire(player, 6, 9)
-	assert(calls == 0 and server:GetDiagnostics().counters.perPlayerRate == 1,
-		"a malformed N=2 envelope retains both admission charges")
+	if case.length > 8_192 or case.extra then
+		assert(calls == 1 and server:GetDiagnostics().counters.perPlayerRate == 0,
+			"oversize or over-arity endpoint-zero packets spend only the initial pair")
+	else
+		assert(calls == 0 and server:GetDiagnostics().counters.perPlayerRate == 1,
+			"a malformed N=2 envelope retains both admission charges")
+	end
 	server:Destroy()
 end
 
@@ -728,6 +730,46 @@ do
 	assert(starts[1] == "first" and starts[2] == nil and server:GetDiagnostics().state == "Destroyed")
 end
 
+-- A departed sender can leave a live roster entry until PlayerRemoving runs.
+do
+	local runtime, server, player, other, _, reliable = serverSetup()
+	local received
+	assert(server.events.First:Connect(function()
+		runtime.deferred = true
+		runtime:removePlayer(player)
+	end))
+	assert(server.events.Second:Once(function(sender) received = sender end))
+	reliable.OnServerEvent:Fire(player, 0, envelope(1, { body("First", 1), body("Second", 2) }))
+	assert(received == nil and server:GetDiagnostics().inFlight == 0,
+		"later rows cannot dispatch for a departed sender while removal is deferred")
+	runtime.deferred = false
+	runtime:flush()
+	reliable.OnServerEvent:Fire(other, 0, envelope(1, { body("Second", 3) }))
+	assert(received == other, "skipping an ineligible sender must preserve Once for the next player")
+	server:Destroy()
+end
+
+-- A queued callback can lose eligibility after its lease is reserved.
+do
+	local runtime, server, player, other, _, reliable = serverSetup()
+	local received
+	assert(server.events.First:Once(function(sender) received = sender end))
+	runtime.deferSpawn = true
+	local packet = envelope(1, { body("First", 1) })
+	reliable.OnServerEvent:Fire(player, 0, packet)
+	assert(server:GetDiagnostics().inFlight == 1)
+	runtime.deferred = true
+	runtime:removePlayer(player)
+	assert(coroutine.resume(runtime.spawnedThreads[1]))
+	assert(received == nil and server:GetDiagnostics().inFlight == 0,
+		"an ineligible callback releases its own lease before the removal observer")
+	runtime.deferred, runtime.deferSpawn = false, false
+	runtime:flush()
+	reliable.OnServerEvent:Fire(other, 0, packet)
+	assert(received == other and server:GetDiagnostics().inFlight == 0)
+	server:Destroy()
+end
+
 -- A malformed count pays only its outer pair; exact per-player then aggregate prefix charging holds.
 do
 	local limited = {
@@ -779,15 +821,19 @@ do
 	assertCode("InvalidOptions", client:CreateBatcher(math.huge))
 	local batcher = assert(client:CreateBatcher(0.02))
 	assertCode("QueueLimit", client:CreateBatch(0.02))
+	local scans = runtime.integrityScans
 	assert(batcher.events.StateInput:Send(12))
 	local manualOk, _, manualReport = batcher:Flush()
+	assert(runtime.integrityScans - scans == 3, "submit, flush and post-handoff each check the transport")
 	local manualHeader = assert(BatchFrame.header(runtime.fires[1][2], 8_192))
 	assert(manualOk and manualReport.selected == 1 and manualReport.reliableHandoffs == 1
 		and runtime.fires[1].remote == reliable and manualHeader.kind == 1 and manualHeader.count == 1
 		and batcher:GetStatus().state == "Open" and batcher:GetStatus().pendingRecords == 0,
 		"manual client flush reopens the same sender and preserves State FIFO format")
+	scans = runtime.integrityScans
 	assert(batcher.events.UnreliableInput:Send(7))
 	runtime:advance(0.02)
+	assert(runtime.integrityScans - scans == 3, "an empty Reliable channel does not consume the flush check")
 	local automaticHeader = assert(BatchFrame.header(runtime.fires[2][2], 900))
 	assert(runtime.fires[2].remote == unreliable and automaticHeader.kind == 1
 		and automaticHeader.count == 1 and batcher:GetStatus().state == "Open"
@@ -798,6 +844,53 @@ do
 	assert(batcher:GetStatus().state == "Terminal")
 	local ordinary = assert(client:CreateBatch(0.02))
 	ordinary:Cancel()
+	client:Destroy()
+end
+
+for _, queued in { false, true } do
+	local runtime, client, _, unreliable = clientSetup()
+	local batch = assert(client:CreateBatch(0.02))
+	if queued then assert(batch.events.First:Send(1)) end
+	runtime.deferred = true
+	local root = unreliable.Parent
+	unreliable.Parent = nil
+	runtime:instance("UnreliableRemoteEvent", "Unreliable", root)
+	local ok, problem, report = batch:Flush()
+	assert(not ok and problem.code == "Disconnected" and report.selected == 0 and #runtime.fires == 0,
+		"even an empty flush must detect a replacement before sealing the window")
+	runtime.deferred = false
+	runtime:flush()
+	assert(batch:GetStatus().state == "Terminal")
+	client:Destroy()
+end
+
+for _, outcome in { "Success", "Disconnected", "TransportFailure" } do
+	local runtime, client, reliable, unreliable = clientSetup()
+	local batcher = assert(client:CreateBatcher(0.02))
+	assert(batcher.events.UnreliableInput:Send(1) and batcher.events.First:Send(2))
+	runtime.ignoreTimerCancel = true
+	runtime.deferred = true
+	runtime.afterFire = function(transport)
+		if transport ~= reliable then return end
+		if outcome == "Disconnected" then unreliable.Name = "Changed" end
+		if outcome == "TransportFailure" then runtime.failFire = true end
+	end
+	local scans = runtime.integrityScans
+	local ok, problem, report = batcher:Flush()
+	assert(report.selected == 2 and report.reliableHandoffs == 1 and runtime.fires[1].remote == reliable)
+	if outcome == "Success" then
+		assert(ok and report.logicalHandoffs == 2 and runtime.fires[2].remote == unreliable
+			and runtime.integrityScans - scans == 4, "the second channel needs its own live checks")
+	else
+		assert(not ok and problem.code == outcome and report.logicalHandoffs == 1
+			and report.unreliableHandoffs == 0 and batcher:GetStatus().state == "Terminal")
+		local _, _, cached = batcher:Flush()
+		assert(cached == report, "a partial handoff cannot be replayed")
+	end
+	runtime.deferred = false
+	runtime:flush()
+	runtime:advance(0.02)
+	assert(#runtime.fires == report.logicalHandoffs)
 	client:Destroy()
 end
 

@@ -1,25 +1,7 @@
 local Source = require("./Source")
 local luau = require("@lune/luau")
-local roblox = require("@lune/roblox")
-local Definition = require("../../src/Definition")
-local NativeRuntime = require("./NativeCodec")
-local CompositeCodec = NativeRuntime.CompositeCodec
-local Diagnostics = require("../../src/internal/Diagnostics")
-local ByteUnits = require("../../src/internal/ByteUnits")
-local RpcFrame = require("../../src/internal/RpcFrame")
-local ReadinessFrame = require("../../src/internal/ReadinessFrame")
-local OrderedFrame = require("../../src/internal/OrderedFrame")
-local BatchFrame = require("../../src/internal/BatchFrame")
-local Frame = luau.load(Source.read("src/internal/Frame.luau"), {
-    environment = {
-        Vector2 = roblox.Vector2,
-        Vector3 = roblox.Vector3,
-        CFrame = roblox.CFrame,
-        Color3 = roblox.Color3,
-        require = function(path) assert(path == "./CompositeCodec"); return CompositeCodec end,
-    },
-    injectGlobals = true,
-})()
+local Modules = require("./SessionModules")
+local Frame = require("./NativeCodec").loadFrame()
 local TokenBucket = require("../../src/internal/TokenBucket")
 
 local function new()
@@ -45,6 +27,7 @@ local function new()
         spawn = function(thread)
             assert(type(thread) == "thread")
             table.insert(runtime.spawnedThreads, thread)
+            if runtime.deferSpawn then return end
             local ok, problem = coroutine.resume(thread)
             assert(ok, problem)
             return thread
@@ -53,55 +36,10 @@ local function new()
             table.insert(runtime.pending, callback)
         end,
     }
-    local PendingRequests = luau.load(Source.read("src/internal/PendingRequests.luau"), {
-        debugName = "PendingRequests",
-        injectGlobals = true,
-        environment = {
-            task = scheduler,
-            require = function(path)
-                assert(path == "../Definition")
-                return Definition
-            end,
-        },
-    })()
-    local Batch = luau.load(Source.read("src/internal/Batch.luau"), {
-        debugName = "Batch",
-        injectGlobals = true,
-        environment = {
-            task = scheduler,
-            require = function(path)
-                if path == "../Definition" then return Definition end
-                if path == "./BatchFrame" then return BatchFrame end
-                assert(path == "./Diagnostics")
-                return Diagnostics
-            end,
-        },
-    })()
-    local StateQueue = luau.load(Source.read("src/internal/StateQueue.luau"), {
-        debugName = "StateQueue",
-        injectGlobals = true,
-        environment = {
-            task = scheduler,
-            require = function(path)
-                if path == "../Definition" then return Definition end
-                if path == "./BatchFrame" then return BatchFrame end
-                assert(path == "./Diagnostics")
-                return Diagnostics
-            end,
-        },
-    })()
-    local Streams = luau.load(Source.read("src/internal/Streams.luau"), {
-        debugName = "Streams",
-        injectGlobals = true,
-        environment = {
-            task = scheduler,
-            require = function(path)
-                if path == "../Definition" then return Definition end
-                assert(path == "./Diagnostics")
-                return Diagnostics
-            end,
-        },
-    })()
+    local PendingRequests = Modules.load("PendingRequests", { task = scheduler })
+    local Batch = Modules.load("Batch", { task = scheduler })
+    local StateQueue = Modules.load("StateQueue", { task = scheduler })
+    local Streams = Modules.load("Streams", { task = scheduler })
     local function signal()
         local listeners = {}
         local value = {}
@@ -339,9 +277,7 @@ local function new()
                 return if runtime.instances[value] then "Instance" else typeof(value)
             end,
             require = function(path)
-                if path == "./Definition" then
-                    return Definition
-                elseif path == "./internal/PendingRequests" then
+                if path == "./internal/PendingRequests" then
                     return PendingRequests
                 elseif path == "./internal/Frame" then
                     return { resolve = Frame.resolve, compile = function(event, mode, context)
@@ -354,38 +290,20 @@ local function new()
                             return validate(...)
                         end
                     end }
-                elseif path == "./internal/Diagnostics" then
-                    return Diagnostics
-                elseif path == "./internal/ByteUnits" then
-                    return ByteUnits
-                elseif path == "./internal/RpcFrame" then
-                    return RpcFrame
-                elseif path == "./internal/ReadinessFrame" then
-                    return ReadinessFrame
-                elseif path == "./internal/OrderedFrame" then
-                    return OrderedFrame
                 elseif path == "./internal/Batch" then
                     return Batch
-                elseif path == "./internal/BatchFrame" then
-                    return BatchFrame
                 elseif path == "./internal/StateQueue" then
                     return StateQueue
                 elseif path == "./internal/Streams" then
                     return Streams
                 elseif path == "./internal/Timestamps" then
-                    return luau.load(Source.read("src/internal/Timestamps.luau"), {
-                        debugName = "Timestamps",
-                        injectGlobals = true,
-                        environment = { game = runtime.game },
-                    })()
-                elseif path == "./internal/InstanceRefs" then
-                    return NativeRuntime.InstanceRefs
+                    return Modules.load("Timestamps", { game = runtime.game })
                 elseif path == "./internal/TokenBucket" then
                     return { new = function(capacity, refill, suppliedClock)
                         return TokenBucket.new(capacity, refill, if suppliedClock == nil then clock else suppliedClock)
                     end }
                 end
-                assert(false, `unexpected server session dependency: {path}`)
+                return Modules.resolve(path)
             end,
         },
     }

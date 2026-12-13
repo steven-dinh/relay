@@ -1,23 +1,9 @@
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
 local Relay = require("../src")
 local Definition = require("../src/Definition")
 local BatchFrame = require("../src/internal/BatchFrame")
-local Diagnostics = require("../src/internal/Diagnostics")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		require = function(path)
-			assert(path == "./CompositeCodec")
-			return CompositeCodec
-		end,
-	},
-	injectGlobals = true,
-})()
+local Modules = require("./support/SessionModules")
+local Frame = require("./support/NativeCodec").loadFrame()
 
 local schema = Relay.schema
 local exactReliableFields = {}
@@ -102,19 +88,7 @@ local function newFixture()
 			runtime.cancelledTimers += 1
 		end,
 	}
-	local Batch = luau.load(fs.readFile("src/internal/Batch.luau"), {
-		debugName = "Batch",
-		injectGlobals = true,
-		environment = {
-			task = scheduler,
-			require = function(path)
-				if path == "../Definition" then return Definition end
-				if path == "./Diagnostics" then return Diagnostics end
-				assert(path == "./BatchFrame")
-				return BatchFrame
-			end,
-		},
-	})()
+	local Batch = Modules.load("Batch", { task = scheduler })
 	local events = {}
 	for name, event in compiled.events do
 		local queued = compiled.queuedById[event.id]
@@ -750,6 +724,15 @@ do
 	assert(buffer.readu8(copiedBody, 0) == 4 and copiedReferences[1] == reference,
 		"FIFO handoff keeps each queued record's local reference ordinal and sidecar")
 	referenceFire.references = nil
+	local emptyReferenceBody = buffer.create(4)
+	buffer.writeu8(emptyReferenceBody, 0, 4)
+	buffer.writeu16(emptyReferenceBody, 1, 16)
+	referenceOwner.events.Reference.encode = function() return true, emptyReferenceBody end
+	local emptyReferenceBatch = create(referenceModule, referenceOwner, nil)
+	assert(emptyReferenceBatch.events.Reference:Send() and emptyReferenceBatch:Flush())
+	local emptyFire = referenceRuntime.fires[#referenceRuntime.fires]
+	assert(emptyFire.references == nil and buffer.readu8(emptyFire.packet, 0) == 5
+		and buffer.readu8(emptyFire.packet, 3) == 0, "a reference body with no sidecars still uses format 5")
 	local sixteen = { n = 16 }
 	for index = 1, 16 do sixteen[index] = reference end
 	local body16 = buffer.create(4)

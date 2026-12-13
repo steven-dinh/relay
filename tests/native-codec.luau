@@ -297,19 +297,32 @@ local badFont = buffer.create(9)
 buffer.writeu8(badFont, 0, 9)
 rejectBytes(fontCodec, badFont, "Font rejects unknown family ordinals")
 
-local pathCodec = assert(NativeCodec.compile(schema("PathWaypoint", {
+local pathShape = schema("PathWaypoint", {
 	minimum = -100, maximum = 100, maximumLabelBytes = 32,
 	enumPolicies = { PathWaypointAction = waypointActions },
-})))
+})
+local pathCodec = assert(NativeCodec.compile(pathShape))
 local badPath = buffer.create(30)
 buffer.writef64(badPath, 0, 0)
 buffer.writef64(badPath, 8, 0)
 buffer.writef64(badPath, 16, 0)
 buffer.writei32(badPath, 24, 99)
 rejectBytes(pathCodec, badPath, "PathWaypoint rejects unknown actions before constructor access")
-buffer.writei32(badPath, 24, roblox.Enum.PathWaypointAction.Walk.Value)
-buffer.writeu16(badPath, 28, 33)
-rejectBytes(pathCodec, badPath, "PathWaypoint rejects an oversized label before readstring")
+
+local checkedBuffer = table.clone(buffer)
+checkedBuffer.readf64 = function() error("coordinates read before validating the complete label") end
+checkedBuffer.readstring = function() error("truncated label read") end
+local checkedPath = assert(support.loadNative({ buffer = checkedBuffer }).compile(pathShape))
+local oversizedLabel = buffer.create(30 + 33)
+buffer.writei32(oversizedLabel, 24, roblox.Enum.PathWaypointAction.Walk.Value)
+buffer.writeu16(oversizedLabel, 28, 33)
+rejectBytes(checkedPath, oversizedLabel, "a complete label over its declared cap rejects before reading the payload")
+local truncatedLabel = buffer.create(36)
+buffer.writei32(truncatedLabel, 3 + 24, roblox.Enum.PathWaypointAction.Walk.Value)
+buffer.writeu16(truncatedLabel, 3 + 28, 3)
+local pathState = { value = truncatedLabel, offset = 3, length = 35 }
+assert(checkedPath.read(pathState) == false and pathState.offset == 3,
+	"an in-range label crossing the logical frame end rejects before reading the payload")
 
 local missingFontPolicy = schema("Font", {
 	families = table.freeze({ "Arial" }),
@@ -323,6 +336,7 @@ assert(NativeCodec.compile(missingFontPolicy) == nil, "an unavailable pinned enu
 local unavailableComposite = luau.load(fs.readFile("src/internal/CompositeCodec.luau"), {
 	environment = {
 		require = function(path)
+			if path == "./ProtocolLimits" then return require("../src/internal/ProtocolLimits") end
 			if path == "./InstanceRefs" then return require("../src/internal/InstanceRefs") end
 			if path == "./Quantized" then return require("../src/internal/Quantized") end
 			if path == "./CompactValues" then return require("../src/internal/CompactValues") end

@@ -73,6 +73,26 @@ do
 	server:Destroy()
 end
 
+-- Failing the second storage subscription must release the first hook and the local claim.
+for _, side in { "Client", "Server" } do
+	local client = side == "Client"
+	local runtime = if client then ClientRuntime.create() else ServerRuntime.new()
+	local module = if client then runtime.module else runtime.server
+	local options = if client then clientOptions("partial") else serverOptions("partial")
+	if client then runtime:transport(descriptor, false, "RelayRemotes_partial") end
+	local removed = runtime.storage.ChildRemoved
+	local connect = removed.Connect
+	removed.Connect = function() error("storage observer unavailable") end
+	local session = assert(module.create(definition, options))
+	expectCode("TransportFailure", session:Start())
+	removed.Connect = connect
+	assert(runtime.connections == 0, `{side} leaked a partial storage subscription`)
+	local replacement = assert(module.create(definition, options))
+	assert(replacement:Start(), `{side} retained ownership after failed startup`)
+	replacement:Destroy()
+	assert(runtime.connections == 0)
+end
+
 -- Default, game, and package sessions route independently and bind readiness to their own remote.
 do
 	local names = { false, "game", "package" }

@@ -20,6 +20,10 @@ To save a Quick diagnostic from a built place on Windows, create a fresh ignored
 output directory and pass the Studio executable, place, and directory to the
 archive command. It uses one-client multiplayer for ordinary diagnostics and
 solo Play for LibMP builds. Its receipt records the exact archived JSON digest.
+For LibMP, inspect `captureQuality` alongside `deliverySuccessful`. Each
+round lists the sender and receiver scan stop, observed root pairs, and child
+stage counts. The expected counts describe the whole round. At four sends per
+frame, one sender root encloses four handoffs.
 
 ```powershell
 New-Item -ItemType Directory .tmp/quick-archive
@@ -230,6 +234,14 @@ finished project and place hashes. Rebuild to capture later edits; the ordinary
 quick project continues to use live source. Profiling accepts only
 `native-reliable` and `relay-reliable` and never changes production source files.
 
+[ReceiveInstrumentation](ReceiveInstrumentation.luau) selects the two Relay
+sessions and the native adapter by their exact snapshot paths. It uses
+[ProfileSource](ProfileSource.luau) to find calls inside their owning functions,
+ignoring whitespace, comments and text inside strings. The manifest saves the
+four original callback bindings. A missing, ambiguous or unsupported call
+stops the build. If a measured function moves or changes its argument layout,
+check the scope boundaries and run `lune run benchmarks/tests/quick-receive-profile.luau`.
+
 Rows labeled `profile=receive-callback` include callback elapsed mean, median and
 p95 alongside the existing sender public-call timings. The timer wraps the actual
 server callback for C2S or client callback for S2C, including Relay's validation,
@@ -294,17 +306,22 @@ recorded; the two buffers can contain different frame windows.
 
 Each measured round prints a compact report for both sides: capture/scan status,
 observed marked-work pairs, inclusive stage means/maxima, and the three slowest
-frame intervals in the latest-eight-frame scan window. Stage markers in isolated
+frame intervals in the latest-eight-frame scan window. Inspect the exact root
+pair count and the observed stage totals on each frame and thread before
+attributing work to a slow frame. Stage markers in isolated
 Relay copies cover `send.validate-encode`, `send.handoff`,
 `receive.validate-decode`, and `receive.dispatch`; the existing callback wrapper
 adds `receive.total`. Validation and codec work stay fused where Relay already
 combines them. Dispatch includes the non-yielding benchmark handler and capture
-sink; handoff includes Relay's synchronous send path, not network transit.
+sink. For plain reliable sends, two child scopes inside `send.handoff` cover
+the live integrity check (`send.check-transport`) and the protected synchronous
+call through Relay's fire helper to `RemoteEvent:FireServer` (`send.fire-server`).
+The enclosing scope also includes bookkeeping and the child marker overhead.
 Parent and child durations overlap; do not add them or call them isolated CPU
 utilization. These scopes support synchronous fixtures, not yielding handlers.
 Ordinary and receive-only builds do not insert the extra stage wrappers.
 Native timer names are limited to 63 bytes, so stage names use two-byte suffixes
-under the unique root (`sv`, `sh`, `rt`, `rv`, `rd`); reports show the readable
+under the unique root (`sv`, `sh`, `ct`, `fs`, `rt`, `rv`, `rd`); reports show the readable
 stage names above.
 
 Code sharing the running Session module can read its latest report or buffer
@@ -352,6 +369,47 @@ For edits here, run the affected existing checks: `libmp-cpu-profile.luau` for
 the reader, `quick-benchmark.luau` for session behavior, and
 `quick-receive-profile.luau` for builds, all under `benchmarks/tests/`.
 Repeat a passing check only after a relevant edit or a concrete new concern.
+
+### Profile one State burst transport check
+
+The `relay-reliable` adapter sends a State-shaped payload through ordinary
+[reliable event sends](CoreAdapters.luau). This probe measures transport work.
+It bypasses the State queue, replacement and drain paths.
+
+With `Config.caseId` set to `state-burst-c2s`, build a place for one probe:
+
+```powershell
+lune run benchmarks/quick/build.luau --profile-receive --libmp $sdk --adapters relay-reliable --transport-probe descriptor
+```
+
+Set `$sdk` to the pinned SDK file. Run the printed place in Solo Play or pass it
+to the [archive command](archive.luau) with a fresh output directory. Use the
+same command without `--transport-probe` for a control. Choose one probe per
+build so that the other probes do not add overhead to the measured send.
+
+| Probe | Work inside the marker | Native suffix |
+|---|---|---|
+| `descriptor` | Read the live descriptor value and compare it with the compiled descriptor | `dv` |
+| `names` | Read and check the descriptor and reliable remote names | `ln` |
+| `identity` | Compare the two returned children with the owned leaves in either order. Enumeration and the length check precede this scope. | `ci` |
+| `empty` | Call an empty helper to observe the cost inside an otherwise empty marker | `em` |
+
+In `receipt.json`, each client entry in `captureQuality.captures` has a
+`matchedTransport` summary for the selected probe. `meanDurationMs` and
+`parentMeanDurationMs` use the same `matchedSends` denominator.
+`durationRatio` compares the probe total with the `send.check-transport` total.
+A frame and thread contribute only when all four sender stages and the probe
+have the expected send count for the observed roots. This check compares counts.
+Individual interval containment requires inspecting the [saved HTML marker intervals](../profiling/html/README.md),
+so `scopeNestingVerified` is false in this summary. With no matching
+sends, the receipt omits timings. Keep the empty probe as a separate observation:
+some profiler work falls outside the child markers. Record drift between control
+launches before interpreting a candidate change.
+
+```powershell
+$receipt = Get-Content .tmp/quick-archive/receipt.json -Raw | ConvertFrom-Json
+$receipt.captureQuality.captures | Where-Object side -eq 'client' | ForEach-Object matchedTransport
+```
 
 ## Read the output
 

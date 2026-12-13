@@ -193,7 +193,10 @@ end
 local NativeSchema = require("../src/internal/NativeSchema")
 local ForeignDefinition = luau.load(fs.readFile("src/Definition.luau"), {
     environment = { require = function(path)
+        if path == "./internal/ProtocolLimits" then return require("../src/internal/ProtocolLimits") end
+        if path == "./internal/SchemaKeys" then return require("../src/internal/SchemaKeys") end
         if path == "./internal/InstanceRefs" then return require("../src/internal/InstanceRefs") end
+        if path == "./internal/Descriptor" then return require("../src/internal/Descriptor") end
         if path == "./internal/Quantized" then return require("../src/internal/Quantized") end
         if path == "./internal/CompactValues" then return require("../src/internal/CompactValues") end
         if path == "./internal/BitPacking" then return require("../src/internal/BitPacking") end

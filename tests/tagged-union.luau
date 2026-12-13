@@ -1,5 +1,3 @@
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
 local Relay = require("../src")
 local Definition = require("../src/Definition")
@@ -7,19 +5,7 @@ local BatchFrame = require("../src/internal/BatchFrame")
 local RpcFrame = require("../src/internal/RpcFrame")
 local ClientRuntime = require("./support/ClientRuntime")
 local ServerRuntime = require("./support/ServerRuntime")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		Color3 = roblox.Color3,
-		require = function(path)
-			assert(path == "./CompositeCodec")
-			return require("../src/internal/CompositeCodec")
-		end,
-	},
-	injectGlobals = true,
-})()
+local Frame = require("./support/NativeCodec").loadFrame()
 
 local function rawUnion(tag)
 	return {

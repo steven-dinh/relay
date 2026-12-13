@@ -12,7 +12,10 @@ countedBuffer.copy = function(...)
 	return buffer.copy(...)
 end
 local ReadinessFrame = luau.load(fs.readFile("src/internal/ReadinessFrame.luau"), {
-	environment = { buffer = countedBuffer },
+	environment = { buffer = countedBuffer, require = function(path)
+		assert(path == "./SessionGuid")
+		return require("../src/internal/SessionGuid")
+	end },
 	injectGlobals = true,
 })()
 

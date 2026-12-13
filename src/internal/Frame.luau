@@ -1,27 +1,7 @@
 local FLOAT32_BUFFER = buffer.create(4)
 local CompositeCodec = require(if script then script.Parent.CompositeCodec else "./CompositeCodec")
 
-local INTEGER_MINIMUMS = table.freeze({
-    u8 = 0,
-    u16 = 0,
-    u24 = 0,
-    u32 = 0,
-    i8 = -128,
-    i16 = -32_768,
-    i24 = -8_388_608,
-    i32 = -2_147_483_648,
-})
-
-local INTEGER_MAXIMUMS = table.freeze({
-    u8 = 255,
-    u16 = 65_535,
-    u24 = 16_777_215,
-    u32 = 4_294_967_295,
-    i8 = 127,
-    i16 = 32_767,
-    i24 = 8_388_607,
-    i32 = 2_147_483_647,
-})
+local INTEGERS = require(if script then script.Parent.NumericFormats else "./NumericFormats").integers
 
 local function isFinite(value)
     return value == value and value > -math.huge and value < math.huge
@@ -147,9 +127,9 @@ local function compileField(field, decoding)
         end, rawComponents, constructCFrame
     end
 
-    local baseMinimum = INTEGER_MINIMUMS[fieldType]
-    local baseMaximum = INTEGER_MAXIMUMS[fieldType]
-    if baseMaximum ~= nil then
+    local integer = INTEGERS[fieldType]
+    if integer ~= nil then
+        local baseMinimum, baseMaximum = integer.minimum, integer.maximum
         minimum = math.max(baseMinimum, if minimum == nil then baseMinimum else minimum)
         maximum = math.min(baseMaximum, if maximum == nil then baseMaximum else maximum)
     end
@@ -158,8 +138,8 @@ local function compileField(field, decoding)
     -- Select this path once; ad hoc internal records retain explicit finite checks.
     if type(minimum) == "number" and type(maximum) == "number"
         and isFinite(minimum) and isFinite(maximum) then
-        if baseMaximum ~= nil then
-            if decoding and minimum == baseMinimum and maximum == baseMaximum then
+        if integer ~= nil then
+            if decoding and minimum == integer.minimum and maximum == integer.maximum then
                 return normalizeIntegerZero
             end
             return function(value)
@@ -235,7 +215,7 @@ local function compileField(field, decoding)
         end
     end
 
-    if baseMaximum ~= nil then
+    if integer ~= nil then
         return function(value)
             if type(value) ~= "number" or not isFinite(value) or value % 1 ~= 0
                 or value < minimum or value > maximum then
@@ -458,7 +438,7 @@ local function compilePayload(event, mode, context)
             if v7 == nil then return nil end
             return true, v1, v2, v3, v4, v5, v6, v7
         end
-    elseif fieldCount == 8 then
+    else
         return function(...)
             if select("#", ...) ~= 8 then return nil end
             local v1, v2, v3, v4, v5, v6, v7, v8 = ...

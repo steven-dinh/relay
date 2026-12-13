@@ -4,8 +4,12 @@ local luau = require("@lune/luau")
 local Definition = require("../src/Definition")
 local Frame = require("../src/internal/Frame")
 
-local operations = { creates = 0, copies = 0 }
+local operations = { creates = 0, copies = 0, strings = 0 }
 local countedBuffer = table.clone(buffer)
+countedBuffer.readstring = function(...)
+	operations.strings += 1
+	return buffer.readstring(...)
+end
 countedBuffer.create = function(length)
 	operations.creates += 1
 	return buffer.create(length)
@@ -15,7 +19,11 @@ countedBuffer.copy = function(...)
 	return buffer.copy(...)
 end
 local RpcFrame = luau.load(fs.readFile("src/internal/RpcFrame.luau"), {
-	environment = { buffer = countedBuffer },
+	environment = { buffer = countedBuffer, require = function(path)
+		if path == "./ProtocolLimits" then return require("../src/internal/ProtocolLimits") end
+		assert(path == "./SessionGuid")
+		return require("../src/internal/SessionGuid")
+	end },
 	injectGlobals = true,
 })()
 
@@ -131,6 +139,7 @@ local function rejects(packet, serverSide, message)
 	assert(RpcFrame.peek(packet, serverSide) == nil, message)
 end
 
+operations.strings = 0
 rejects(buffer.create(43), true, "truncated envelope rejects before reads")
 local bodylessRequest = copied(request, 44)
 rejects(bodylessRequest, true, "body-bearing request requires at least three codec bytes")
@@ -164,6 +173,7 @@ rejects(badCodecVersion, true, "unknown body codec version rejects")
 local badInnerMethod = copied(request, buffer.len(request))
 buffer.writeu16(badInnerMethod, 45, 42)
 rejects(badInnerMethod, true, "inner and outer method IDs must match")
+assert(operations.strings == 0, `invalid requests extracted {operations.strings} GUID strings before rejection`)
 
 operations.creates, operations.copies = 0, 0
 assert(RpcFrame.wrap(1, 42, 1, guid, primitiveBody) == nil
@@ -260,6 +270,24 @@ assert(wrongReferenceArity.referencesValid == false
 local busy = assert(RpcFrame.wrap(6, 41, 13, guid, nil, false, 2))
 assert(buffer.len(busy) == 44 and RpcFrame.peek(busy, false).kind == 6,
 	"upgraded bounded refusals are bodyless")
+local malformedReply = copied(busy, 45)
+operations.creates, operations.copies = 0, 0
+operations.strings = 0
+buffer.writeu8(malformedReply, 8, string.byte("F"))
+local badHeader, badIdentity = RpcFrame.peek(malformedReply, true)
+assert(badHeader == nil and badIdentity == nil and operations.strings == 0,
+	"an invalid GUID cannot produce a rejected response identity")
+buffer.writestring(malformedReply, 8, guid)
+local accepted, rejected = RpcFrame.peek(malformedReply, true)
+assert(accepted == nil and table.isfrozen(rejected) and rejected.callId == 13 and rejected.methodId == 41
+	and rejected.sessionGuid == guid and operations.strings == 1 and operations.creates == 0 and operations.copies == 0,
+	"a bad v2 reply body exposes only a rejection identity without copying the body")
+assert(select(2, RpcFrame.peek(malformedReply, false)) == nil)
+for _, kind in { 1, 9 } do
+	buffer.writeu8(malformedReply, 1, kind)
+	local header, identity = RpcFrame.peek(malformedReply, true)
+	assert(header == nil and identity == nil, "bad requests and unknown kinds have no reply identity")
+end
 local maximumReferenceBody = buffer.create(8_140)
 buffer.writeu8(maximumReferenceBody, 0, 4)
 buffer.writeu16(maximumReferenceBody, 1, 41)

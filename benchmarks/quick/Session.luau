@@ -12,6 +12,8 @@ local CallbackTiming = require(script.Parent.CallbackTiming)
 
 local coreValue
 local cpuValue: BoolValue?
+local transportProbe = if type(script.Parent.GetAttribute) == "function"
+	then script.Parent:GetAttribute("TransportProbe") else nil
 if type(script.Parent.WaitForChild) == "function" then
 	coreValue = script.Parent:WaitForChild("QuickCoreCases", Config.timeoutSeconds)
 	assert(coreValue ~= nil, "QuickCoreCases did not replicate before timeout")
@@ -294,6 +296,13 @@ end
 
 local function initialize()
 	assert(RunService:IsStudio(), "quick benchmarks run only in Studio")
+	if transportProbe ~= nil then
+		assert(cpuValue ~= nil and cpuValue.Value == true and profileEnabled and sdkInstance ~= nil,
+			"transport probes require the pinned LibMP CPU profile and SDK")
+		assert(not coreEnabled and Config.caseId == "state-burst-c2s"
+			and #adapterIds == 1 and adapterIds[1] == "relay-reliable",
+			"transport probes require state-burst-c2s, relay-reliable, and no core suite")
+	end
 	if coreEnabled then
 		assert(not profileEnabled, "core category suites do not support receive profiling")
 		for _, caseId in coreCaseIds do
@@ -337,7 +346,7 @@ local function initialize()
 	if sdkInstance ~= nil then
 		assert(not coreEnabled and selected.kind == "Workload" and selected.direction == "ClientToServer",
 			"LibMP profiling requires a client-to-server workload")
-		cpu = require(script.Parent.CpuProfile).new(require(sdkInstance), isServer)
+		cpu = require(script.Parent.CpuProfile).new(require(sdkInstance), isServer, transportProbe)
 		cpuToken = game:GetService("HttpService"):GenerateGUID(false)
 	end
 	local seen = {}

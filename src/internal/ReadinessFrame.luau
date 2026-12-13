@@ -1,7 +1,7 @@
+local SessionGuid = require(if script then script.Parent.SessionGuid else "./SessionGuid")
 local FORMAT_VERSION = 2
 local MINIMUM_LISTENERS = 1
 local MAXIMUM_LISTENERS = 64
-local GUID_BYTES = 36
 local MAXIMUM_GENERATION = 4_294_967_295
 local helloHeader = table.freeze({ kind = 16 })
 
@@ -15,31 +15,6 @@ end
 
 local function validCounter(value)
 	return isInteger(value) and value >= 1 and value <= MAXIMUM_GENERATION
-end
-
-local function validGuid(value)
-	if type(value) ~= "string" or #value ~= GUID_BYTES then return false end
-	for index = 1, GUID_BYTES do
-		local byte = string.byte(value, index)
-		if index == 9 or index == 14 or index == 19 or index == 24 then
-			if byte ~= 45 then return false end
-		elseif not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)) then
-			return false
-		end
-	end
-	return true
-end
-
-local function validGuidAt(packet, offset)
-	for index = 0, GUID_BYTES - 1 do
-		local byte = buffer.readu8(packet, offset + index)
-		if index == 8 or index == 13 or index == 18 or index == 23 then
-			if byte ~= 45 then return false end
-		elseif not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)) then
-			return false
-		end
-	end
-	return true
 end
 
 local function validMask(mask, listenerCount, width)
@@ -65,7 +40,7 @@ local function hello()
 end
 
 local function challenge(serverGuid, generation)
-	if not validGuid(serverGuid) or not validCounter(generation) then return nil end
+	if not SessionGuid.valid(serverGuid) or not validCounter(generation) then return nil end
 	local packet = buffer.create(42)
 	buffer.writeu8(packet, 0, FORMAT_VERSION)
 	buffer.writeu8(packet, 1, 17)
@@ -75,7 +50,7 @@ local function challenge(serverGuid, generation)
 end
 
 local function ack(serverGuid, generation, clientGuid, revision, maskString, listenerCount)
-	if not validGuid(serverGuid) or not validCounter(generation) or not validGuid(clientGuid)
+	if not SessionGuid.valid(serverGuid) or not validCounter(generation) or not SessionGuid.valid(clientGuid)
 		or not validCounter(revision) or not validListenerCount(listenerCount) or type(maskString) ~= "string" then
 		return nil
 	end
@@ -93,7 +68,7 @@ local function ack(serverGuid, generation, clientGuid, revision, maskString, lis
 end
 
 local function close(serverGuid, generation, clientGuid)
-	if not validGuid(serverGuid) or not validCounter(generation) or not validGuid(clientGuid) then return nil end
+	if not SessionGuid.valid(serverGuid) or not validCounter(generation) or not SessionGuid.valid(clientGuid) then return nil end
 	local packet = buffer.create(78)
 	buffer.writeu8(packet, 0, FORMAT_VERSION)
 	buffer.writeu8(packet, 1, 19)
@@ -120,27 +95,27 @@ local function peek(packet, serverSide, listenerCount)
 	if length ~= expectedLength then return nil end
 
 	if kind == 16 then return helloHeader end
-	if not validGuidAt(packet, 2) then return nil end
+	if not SessionGuid.validAt(packet, 2) then return nil end
 	local generation = buffer.readu32(packet, 38)
 	if generation == 0 then return nil end
 	local revision
 	if kind == 18 then
-		if not validGuidAt(packet, 42) then return nil end
+		if not SessionGuid.validAt(packet, 42) then return nil end
 		revision = buffer.readu32(packet, 78)
 		if revision == 0
 			or not validMaskAt(packet, 82, listenerCount, width) then
 			return nil
 		end
-	elseif kind == 19 and not validGuidAt(packet, 42) then
+	elseif kind == 19 and not SessionGuid.validAt(packet, 42) then
 		return nil
 	end
 	local header = {
 		kind = kind,
-		serverGuid = buffer.readstring(packet, 2, GUID_BYTES),
+		serverGuid = buffer.readstring(packet, 2, SessionGuid.BYTES),
 		generation = generation,
 	}
 	if kind == 17 then return table.freeze(header) end
-	header.clientGuid = buffer.readstring(packet, 42, GUID_BYTES)
+	header.clientGuid = buffer.readstring(packet, 42, SessionGuid.BYTES)
 	if kind == 18 then
 		header.revision = revision
 		header.maskString = buffer.readstring(packet, 82, width)

@@ -1,20 +1,8 @@
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
-local roblox = require("@lune/roblox")
 local Definition = require("../src/Definition")
 local BatchFrame = require("../src/internal/BatchFrame")
 local ServerRuntime = require("./support/ServerRuntime")
 local ClientRuntime = require("./support/ClientRuntime")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		require = function(path) assert(path == "./CompositeCodec"); return CompositeCodec end,
-	},
-	injectGlobals = true,
-})()
+local Frame = require("./support/NativeCodec").loadFrame()
 
 local definition = assert(Definition.define({
 	name = "StateSessionProof", version = 1,
@@ -400,6 +388,27 @@ do
 	assert(state2Ok)
 	local batchOk = batch2:Flush()
 	assert(batchOk)
+	server:Destroy()
+end
+
+-- Removing the current recipient must not shift the next live player past the handoff iterator.
+do
+	local runtime, server, first, second, third = serverSetup()
+	local state = assert(server:CreateState({ first, second, third }, 0.02))
+	assert(state.events.StateBlobPush:Put(1, "High", "reliable"))
+	assert(state.events.StatePush:Put(2, "Normal", 9))
+	runtime.afterFire = function(player)
+		if player == first then runtime:removePlayer(first) end
+	end
+	local ok, _, report = state:Flush()
+	assert(ok and report.reliableHandoffs == 3 and report.unreliableHandoffs == 2
+		and report.logicalHandoffs == 5, "each still-present recipient receives both channels")
+	for index, expected in { first, second, third, second, third } do
+		assert(runtime.fires[index].player == expected)
+	end
+	assert(state.events.StatePush:Put(2, "Normal", 10))
+	assert(state:Flush() and #runtime.fires == 7 and runtime.fires[6].player == second
+		and runtime.fires[7].player == third, "pruning persists into the next window")
 	server:Destroy()
 end
 

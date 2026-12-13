@@ -1,29 +1,18 @@
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
+local SessionGuid = require(if script then script.Parent.SessionGuid else "./SessionGuid")
 local LEGACY_WIRE_TAG = 1
 local V2_WIRE_TAG = 7
-local ENVELOPE_BYTES = 44
+local ENVELOPE_BYTES = Limits.RPC_ENVELOPE_BYTES
 local MINIMUM_FRAME_BYTES = ENVELOPE_BYTES
-local MAXIMUM_FRAME_BYTES = 8_192
+local MAXIMUM_FRAME_BYTES = Limits.RELIABLE_BYTES
 local MAXIMUM_BODY_BYTES = MAXIMUM_FRAME_BYTES - ENVELOPE_BYTES
-local MAXIMUM_REFERENCES = 16
-local REFERENCE_BYTES = 8
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
 local CODEC_VERSION = 1
 local REFERENCE_FORMAT = 4
 
 local function isInteger(value)
 	return type(value) == "number" and value % 1 == 0
-end
-
-local function validGuid(value)
-	if type(value) ~= "string" or #value ~= 36 then return false end
-	for index = 1, 36 do
-		local byte = string.byte(value, index)
-		if index == 9 or index == 14 or index == 19 or index == 24 then
-			if byte ~= 45 then return false end
-		elseif not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)) then
-			return false
-		end
-	end
-	return true
 end
 
 local function validKind(kind, version, allowBudgetFailure)
@@ -37,6 +26,16 @@ end
 local function validIds(methodId, callId)
 	return isInteger(methodId) and methodId >= 1 and methodId <= 65_535
 		and isInteger(callId) and callId >= 1 and callId <= 4_294_967_295
+end
+
+local function bodyReferenceCount(packet, bodyBytes, version, kind, methodId)
+	if kind >= 3 then return if bodyBytes == 0 then 0 else nil end
+	if bodyBytes < 3 or buffer.readu16(packet, ENVELOPE_BYTES + 1) ~= methodId then return nil end
+	local format = buffer.readu8(packet, ENVELOPE_BYTES)
+	if format == CODEC_VERSION then return 0 end
+	if version ~= 2 or format ~= REFERENCE_FORMAT or bodyBytes < 4 then return nil end
+	local count = buffer.readu8(packet, ENVELOPE_BYTES + 3)
+	return if count <= MAXIMUM_REFERENCES then count else nil
 end
 
 local function peek(packet, serverSide, allowBudgetFailure, sidecarCount)
@@ -59,25 +58,14 @@ local function peek(packet, serverSide, allowBudgetFailure, sidecarCount)
 	local callId = buffer.readu32(packet, 4)
 	if methodId == 0 or callId == 0 then return nil end
 
-	local sessionGuid = buffer.readstring(packet, 8, 36)
-	if not validGuid(sessionGuid) then return nil end
-
+	if not SessionGuid.validAt(packet, 8) then return nil end
 	local bodyBytes = length - ENVELOPE_BYTES
-	local referenceCount = 0
-	if kind >= 3 then
-		if bodyBytes ~= 0 then return nil end
-	else
-		if bodyBytes < 3 then return nil end
-		local format = buffer.readu8(packet, ENVELOPE_BYTES)
-		if format == CODEC_VERSION then
-			if buffer.readu16(packet, ENVELOPE_BYTES + 1) ~= methodId then return nil end
-		elseif version == 2 and format == REFERENCE_FORMAT then
-			if bodyBytes < 4 or buffer.readu16(packet, ENVELOPE_BYTES + 1) ~= methodId then return nil end
-			referenceCount = buffer.readu8(packet, ENVELOPE_BYTES + 3)
-			if referenceCount > MAXIMUM_REFERENCES then return nil end
-		else
-			return nil
-		end
+	local referenceCount = bodyReferenceCount(packet, bodyBytes, version, kind, methodId)
+	-- A server caller still needs the identity of a malformed v2 reply to settle that call.
+	if referenceCount == nil and not (serverSide and version == 2 and kind ~= 1) then return nil end
+	local sessionGuid = buffer.readstring(packet, 8, SessionGuid.BYTES)
+	if referenceCount == nil then
+		return nil, table.freeze({ methodId = methodId, callId = callId, sessionGuid = sessionGuid })
 	end
 	local suppliedReferences = sidecarCount or 0
 	local admissionBytes = bodyBytes + referenceCount * REFERENCE_BYTES
@@ -154,7 +142,7 @@ local function wrap(kind, methodId, callId, sessionGuid, body, allowBudgetFailur
 	if (allowBudgetFailure ~= nil and type(allowBudgetFailure) ~= "boolean")
 		or (version ~= 1 and version ~= 2)
 		or not validKind(kind, version, allowBudgetFailure) or not validIds(methodId, callId)
-		or not validGuid(sessionGuid) or not isInteger(referenceCount)
+		or not SessionGuid.valid(sessionGuid) or not isInteger(referenceCount)
 		or referenceCount < 0 or referenceCount > MAXIMUM_REFERENCES then
 		return nil
 	end

@@ -21,6 +21,7 @@ local FILES = {
 	"tests/support/ClientRuntime.luau",
 	"tests/support/ServerRuntime.luau",
 	"tests/support/NativeCodec.luau",
+	"tests/support/SessionModules.luau",
 	"tests/support/Source.luau",
 	"scripts/roblox-ts/Generator.luau",
 	"scripts/roblox-ts/generate.luau",

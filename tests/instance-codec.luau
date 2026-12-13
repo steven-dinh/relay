@@ -273,6 +273,37 @@ local function defineRoutes(name, bitPacking, events)
 	return Definition.get(token)
 end
 
+for _, packed in { false, true } do
+	local compiled = defineRoutes("ReferencePairs", packed, {
+		Pairs = { id = 42, direction = "ClientToServer", fields = {
+			{ name = "targets", type = "map", maximumSize = 2, key = { type = "u8" },
+				value = { type = "Instance", className = "BasePart" } },
+		} },
+	})
+	local event = compiled.events.Pairs
+	local encode = Frame.compile(event, "encode", context)
+	local decode = Frame.compile(event, "decode", context)
+	local targets = { [3] = part, [17] = otherPart }
+	local ok, packet, first, second = encode(targets)
+	assert(ok and buffer.len(packet) == 10 and buffer.readu8(packet, 3) == 2
+		and buffer.readu16(packet, 4) == 2 and buffer.readu8(packet, 7) == 1 and buffer.readu8(packet, 9) == 2)
+	assert(first == targets[buffer.readu8(packet, 6)] and second == targets[buffer.readu8(packet, 8)]
+		and first ~= second, "each reference follows its key in wire order")
+	local valid, values = decode(packet, first, second)
+	assert(valid and values[3] == part and values[17] == otherPart)
+	local duplicate = copy(packet, 10)
+	buffer.writeu8(duplicate, 8, buffer.readu8(duplicate, 6))
+	local reused = copy(packet, 10)
+	buffer.writeu8(reused, 9, 1)
+	assert(decode(duplicate, first, second) == nil and decode(reused, first, second) == nil
+		and decode(copy(packet, 9), first, second) == nil and decode(packet, first) == nil
+		and decode(packet, first, siblingPart) == nil, "reject duplicate keys, bad slots, truncation, arity and scope")
+	local empty = table.pack(encode({}))
+	assert(empty.n == 2 and empty[1] and buffer.readu8(empty[2], 0) == InstanceRefs.FORMAT
+		and buffer.readu8(empty[2], 3) == 0 and decode(empty[2]) and decode(empty[2], nil) == nil,
+		"a reference schema with no live slots still requires the reference envelope")
+end
+
 local routes = defineRoutes("ReferenceCodecRoutes", false, {
 	Reliable = { id = 10, direction = "ClientToServer", fields = {
 		routeField("target", { type = "Instance", className = "BasePart" }),

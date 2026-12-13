@@ -1,21 +1,9 @@
-local fs = require("@lune/fs")
-local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
 local Definition = require("../src/Definition")
 local BatchFrame = require("../src/internal/BatchFrame")
 local ClientRuntime = require("./support/ClientRuntime")
 local NativeRuntime = require("./support/NativeCodec")
-local CompositeCodec = require("../src/internal/CompositeCodec")
-local Frame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-	environment = {
-		Vector2 = roblox.Vector2,
-		Vector3 = roblox.Vector3,
-		CFrame = roblox.CFrame,
-		Color3 = roblox.Color3,
-		require = function(path) assert(path == "./CompositeCodec"); return CompositeCodec end,
-	},
-	injectGlobals = true,
-})()
+local Frame = NativeRuntime.loadFrame()
 
 local definition = assert(Definition.define({
 	name = "PacedBatcherProof",

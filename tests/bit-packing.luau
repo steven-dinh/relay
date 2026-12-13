@@ -119,6 +119,7 @@ local function loadCountingComposite()
 	end
 	local environment = table.clone(roblox)
 	local modules = {
+		["./ProtocolLimits"] = require("../src/internal/ProtocolLimits"),
 		["./NativeCodec"] = counted(support.NativeCodec),
 		["./InstanceRefs"] = support.InstanceRefs,
 		["./Quantized"] = counted(Quantized),

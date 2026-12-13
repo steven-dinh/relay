@@ -14,6 +14,7 @@ export type RequestHandlerContext = {
     deadline: number,
     GetState: (self: RequestHandlerContext) -> RequestHandlerState,
 }
+type SchemaTypes = { keys: typeof(require(script.internal.SchemaKeys)), native: NativePayloadTypes }
 type NativePayloadTypes = {
     buffer: buffer,
     Color3RGB8: Color3,
@@ -382,59 +383,97 @@ type function schemaTable(shape)
     return result
 end
 
--- This closed map mirrors runtime native metadata; numeric values remain runtime-checked.
-type function nativeShapeType(shape, nativeTypes)
+type function isIntegerKind(kind)
+    return kind == "u8" or kind == "u16" or kind == "u24" or kind == "u32"
+        or kind == "i8" or kind == "i16" or kind == "i24" or kind == "i32"
+end
+
+type function orderedParameters(value, context, label)
+    local prefix = if context then context .. ": " else ""
+    if not value or value.tag ~= "intersection" then error(prefix .. label .. " must be ordered") end
+    local ordered
+    for _, part in value:components() do
+        if part.tag == "table" then
+            local indexer = part:readindexer()
+            if indexer and indexer.index.tag == "never" then ordered = indexer.result end
+        end
+    end
+    if not ordered or ordered.tag ~= "function" then error(prefix .. label .. " lack ordered metadata") end
+    return ordered:parameters().head or {}
+end
+
+-- An optional property may be absent in the runtime table.
+type function presentKey(value)
+    return not value or not types.singleton(nil):issubtypeof(value)
+end
+
+type function checkShapeKeys(shape, kindType, schemaTypes, context)
+    local keys = schemaTypes:readproperty(types.singleton("keys"))
+    local rule = keys:readproperty(types.singleton("shapes")):readproperty(kindType)
+        or keys:readproperty(types.singleton("native")):readproperty(kindType)
+    local kind = kindType:value()
+    local prefix = if context then context .. ": " else ""
+    if not rule then error(`{prefix}unsupported field type '{kind}'`) end
+    local closed = schemaTypes:readproperty(types.singleton("native")):readproperty(kindType) ~= nil
+        or kind == "map" or kind == "taggedUnion" or kind == "Color3"
+        or kind == "compactCFrame" or kind == "quantized" or kind == "quantizedVector2" or kind == "quantizedVector3"
+    local allowed = rule:readproperty(types.singleton("allowed"))
+    for key, property in shape:properties() do
+        if key.tag ~= "singleton" or type(key:value()) ~= "string" then
+            error(`{prefix}{kind} shape keys must be literal strings`)
+        end
+        if key:value() ~= "name" and not allowed:readproperty(key)
+            and (closed or presentKey(property.read)) then
+            error(`{prefix}unknown {kind} shape key '{key:value()}'`)
+        end
+    end
+end
+
+type function nativeShapeType(shape, schemaTypes, context)
     local kindType = shape:readproperty(types.singleton("type"))
     local kind = kindType:value()
-    local allowed = {}
-    local optional = {}
-    local listKey = nil
+    local nativeTypes = schemaTypes:readproperty(types.singleton("native"))
+    local function numbers(optional, ...)
+        local expected = if optional then types.optional(types.number) else types.number
+        for _, name in { ... } do
+            local value = shape:readproperty(types.singleton(name))
+            if (not value and not optional) or (value and not value:issubtypeof(expected)) then
+                error(`{kind} {name} must be number`)
+            end
+        end
+    end
+
+    -- Check required values in diagnostic order. Property iteration has no stable order.
+    local listKey
     if kind == "robloxEnum" or kind == "BrickColor" then
         listKey = "values"
-    elseif kind == "Instance" then
-        -- className is checked against the closed native class map below.
-    elseif kind == "buffer" then
-        allowed = { "maximumBytes" }
-        optional = { "minimumBytes" }
     elseif kind == "Font" then
         listKey = "families"
+    elseif kind == "buffer" then
+        numbers(false, "maximumBytes")
+        numbers(true, "minimumBytes")
     elseif kind == "UDim" or kind == "UDim2" then
-        allowed = { "minimumScale", "maximumScale", "minimumOffset", "maximumOffset" }
+        numbers(false, "minimumScale", "maximumScale", "minimumOffset", "maximumOffset")
     elseif kind == "Vector2int16" or kind == "Vector3int16" or kind == "Region3int16" then
-        optional = { "minimum", "maximum" }
+        numbers(true, "minimum", "maximum")
     elseif kind == "NumberRange" or kind == "Rect" or kind == "Region3" or kind == "DateTime" then
-        allowed = { "minimum", "maximum" }
+        numbers(false, "minimum", "maximum")
     elseif kind == "NumberSequence" then
-        allowed = { "maximumKeypoints", "minimum", "maximum", "maximumEnvelope" }
+        numbers(false, "maximumKeypoints", "minimum", "maximum", "maximumEnvelope")
     elseif kind == "ColorSequence" then
-        allowed = { "maximumKeypoints" }
+        numbers(false, "maximumKeypoints")
     elseif kind == "NumberSequenceKeypoint" then
-        allowed = { "minimum", "maximum", "maximumEnvelope" }
+        numbers(false, "minimum", "maximum", "maximumEnvelope")
     elseif kind == "TweenInfo" then
-        allowed = { "maximumTime", "maximumDelayTime", "maximumRepeatCount" }
-    elseif kind == "Ray" then
-        allowed = { "minimum", "maximum", "maximumDirectionMagnitude" }
-    elseif kind == "PathWaypoint" then
-        allowed = { "minimum", "maximum", "maximumLabelBytes" }
-    end
-    local keys = { type = true, name = true }
-    if kind == "Instance" then keys.className = true end
-    for _, name in allowed do
-        keys[name] = true
-        local value = shape:readproperty(types.singleton(name))
-        if not value or not value:issubtypeof(types.number) then error(`{kind} {name} must be number`) end
-    end
-    for _, name in optional do
-        keys[name] = true
-        local value = shape:readproperty(types.singleton(name))
-        if value and not value:issubtypeof(types.optional(types.number)) then error(`{kind} {name} must be number`) end
-    end
-    if kind == "TweenInfo" then
-        keys.allowInfiniteRepeat = true
+        numbers(false, "maximumTime", "maximumDelayTime", "maximumRepeatCount")
         local value = shape:readproperty(types.singleton("allowInfiniteRepeat"))
         if value and not value:issubtypeof(types.optional(types.boolean)) then
             error("TweenInfo allowInfiniteRepeat must be boolean")
         end
+    elseif kind == "Ray" then
+        numbers(false, "minimum", "maximum", "maximumDirectionMagnitude")
+    elseif kind == "PathWaypoint" then
+        numbers(false, "minimum", "maximum", "maximumLabelBytes")
     end
     local result = nativeTypes:readproperty(kindType)
     if kind == "Instance" then
@@ -448,19 +487,7 @@ type function nativeShapeType(shape, nativeTypes)
         result = classType
     end
     if listKey then
-        keys[listKey] = true
-        local values = shape:readproperty(types.singleton(listKey))
-        local ordered = nil
-        if values and values.tag == "intersection" then
-            for _, part in values:components() do
-                if part.tag == "table" then
-                    local indexer = part:readindexer()
-                    if indexer and indexer.index.tag == "never" then ordered = indexer.result end
-                end
-            end
-        end
-        if not ordered or ordered.tag ~= "function" then error(`{kind} {listKey} must be ordered`) end
-        local items = ordered:parameters().head or {}
+        local items = orderedParameters(shape:readproperty(types.singleton(listKey)), nil, `{kind} {listKey}`)
         if #items < 1 or #items > 32 then error(`{kind} {listKey} must have 1 to 32 entries`) end
         local base = if kind == "Font" then types.string else nativeTypes:readproperty(kindType)
         for _, item in items do
@@ -475,16 +502,24 @@ type function nativeShapeType(shape, nativeTypes)
         end
     end
     if shape:readindexer() then error(`{kind} shape keys must be literal strings`) end
-    for key in shape:properties() do
-        if key.tag ~= "singleton" or type(key:value()) ~= "string" or not keys[key:value()] then
-            error(`unknown {kind} shape key`)
-        end
-    end
+    checkShapeKeys(shape, kindType, schemaTypes, context)
     return result
 end
 
-type function checkedSchema(schema, nativeTypes)
+type function checkedSchema(schema, schemaTypes)
     if not schema:is("table") then error("definition must be a table") end
+    local keys = schemaTypes:readproperty(types.singleton("keys"))
+    local function checkKeys(value, group, context)
+        local allowed = keys:readproperty(types.singleton(group)):readproperty(types.singleton("allowed"))
+        for key, property in value:properties() do
+            if key.tag ~= "singleton" or type(key:value()) ~= "string" then error(`{context} contains an unknown key`) end
+            if not allowed:readproperty(key)
+                and (group == "request" or group == "outboundBytes" or presentKey(property.read)) then
+                error(`{context} contains an unknown key '{key:value()}'`)
+            end
+        end
+    end
+    checkKeys(schema, "definition", "definition")
     local name = schema:readproperty(types.singleton("name"))
     local version = schema:readproperty(types.singleton("version"))
     local events = schema:readproperty(types.singleton("events"))
@@ -510,28 +545,10 @@ type function checkedSchema(schema, nativeTypes)
                 error(`definition outboundBytes {keyName} must be number`)
             end
         end
-        for key in outboundBytes:properties() do
-            if key.tag ~= "singleton" or type(key:value()) ~= "string"
-                or (key:value() ~= "capacity" and key:value() ~= "refillPerSecond") then
-                error("definition outboundBytes contains an unknown key")
-            end
-        end
+        checkKeys(outboundBytes, "outboundBytes", "definition outboundBytes")
     end
 
-    local function orderedParameters(value, context, label)
-        if not value or value.tag ~= "intersection" then error(`{context}: {label} must be ordered`) end
-        local ordered = nil
-        for _, part in value:components() do
-            if part.tag == "table" then
-                local indexer = part:readindexer()
-                if indexer and indexer.index.tag == "never" then ordered = indexer.result end
-            end
-        end
-        if not ordered or ordered.tag ~= "function" then error(`{context}: {label} lack ordered metadata`) end
-        return ordered:parameters().head or {}
-    end
-
-    local function checkShape(shape, context, nameMode, depth)
+    local function checkShape(shape, context, nameMode, depth, siblingNames)
         shape = schemaTable(shape)
         if not shape or not shape:is("table") then error(`{context}: field must be a table`) end
         local fieldName = shape:readproperty(types.singleton("name"))
@@ -548,19 +565,27 @@ type function checkedSchema(schema, nativeTypes)
             error(`{context}: child shape must not have a name`)
         end
 
+        if siblingNames and fieldName.tag == "singleton" then
+            local literalName = fieldName:value()
+            if siblingNames[literalName] then
+                local label = if nameMode == "struct" then "struct field" else "field"
+                error(`{context}: duplicate {label} name '{literalName}'`)
+            end
+            siblingNames[literalName] = true
+        end
+
         local fieldKind = shape:readproperty(types.singleton("type"))
         if not fieldKind or fieldKind.tag ~= "singleton" then
             error(`{context}: field type must be a singleton`)
         end
         local kind = fieldKind:value()
-        if nativeTypes:readproperty(fieldKind) then
+        if schemaTypes:readproperty(types.singleton("native")):readproperty(fieldKind) then
             if (kind == "NumberSequence" or kind == "ColorSequence") and depth >= 4 then
                 error(`{context}: schema exceeds maximum composite depth of 4`)
             end
-            nativeShapeType(shape, nativeTypes)
-            return kind == "Instance"
+            nativeShapeType(shape, schemaTypes, context)
+            return
         end
-        local containsReferences = false
         local composite = kind == "struct" or kind == "array" or kind == "optional" or kind == "set"
             or kind == "map"
             or kind == "taggedUnion"
@@ -568,8 +593,7 @@ type function checkedSchema(schema, nativeTypes)
             if depth >= 4 then error(`{context}: schema exceeds maximum composite depth of 4`) end
             depth += 1
         end
-        local integerKind = kind == "u8" or kind == "u16" or kind == "u24" or kind == "u32"
-            or kind == "i8" or kind == "i16" or kind == "i24" or kind == "i32"
+        local integerKind = isIntegerKind(kind)
         local minimum = shape:readproperty(types.singleton("minimum"))
         local maximum = shape:readproperty(types.singleton("maximum"))
         local maximumBytes = shape:readproperty(types.singleton("maximumBytes"))
@@ -604,60 +628,14 @@ type function checkedSchema(schema, nativeTypes)
                 if not positionStep:issubtypeof(types.number) then
                     error(`{context}: compactCFrame positionStep must be number`)
                 end
-                for key in shape:properties() do
-                    if key.tag ~= "singleton" or type(key:value()) ~= "string" then
-                        error(`{context}: compactCFrame shape keys must be literal strings`)
-                    end
-                    local keyName = key:value()
-                    if keyName ~= "type" and keyName ~= "minimum" and keyName ~= "maximum"
-                        and keyName ~= "positionStep"
-                        and not ((nameMode == "event" or nameMode == "struct") and keyName == "name") then
-                        error(`{context}: unknown compactCFrame shape key '{keyName}'`)
-                    end
-                end
             end
         elseif kind == "Color3" then
             if minimum or maximum then error(`{context}: Color3 does not accept minimum or maximum`) end
-            for key in shape:properties() do
-                if key.tag ~= "singleton" or type(key:value()) ~= "string" then
-                    error(`{context}: Color3 shape keys must be literal strings`)
-                end
-                local keyName = key:value()
-                if keyName ~= "type" and not ((nameMode == "event" or nameMode == "struct") and keyName == "name") then
-                    error(`{context}: unknown Color3 shape key '{keyName}'`)
-                end
-            end
-        elseif kind == "quantized" then
-            for _, boundName in { "minimum", "maximum", "step" } do
-                local bound = shape:readproperty(types.singleton(boundName))
-                if not bound then error(`{context}: quantized {boundName} is required`) end
-                if not bound:issubtypeof(types.number) then error(`{context}: quantized {boundName} must be number`) end
-            end
-            for key in shape:properties() do
-                if key.tag ~= "singleton" or type(key:value()) ~= "string" then
-                    error(`{context}: quantized shape keys must be literal strings`)
-                end
-                local keyName = key:value()
-                if keyName ~= "type" and keyName ~= "minimum" and keyName ~= "maximum" and keyName ~= "step"
-                    and not ((nameMode == "event" or nameMode == "struct") and keyName == "name") then
-                    error(`{context}: unknown quantized shape key '{keyName}'`)
-                end
-            end
-        elseif kind == "quantizedVector2" or kind == "quantizedVector3" then
+        elseif kind == "quantized" or kind == "quantizedVector2" or kind == "quantizedVector3" then
             for _, boundName in { "minimum", "maximum", "step" } do
                 local bound = shape:readproperty(types.singleton(boundName))
                 if not bound then error(`{context}: {kind} {boundName} is required`) end
                 if not bound:issubtypeof(types.number) then error(`{context}: {kind} {boundName} must be number`) end
-            end
-            for key in shape:properties() do
-                if key.tag ~= "singleton" or type(key:value()) ~= "string" then
-                    error(`{context}: {kind} shape keys must be literal strings`)
-                end
-                local keyName = key:value()
-                if keyName ~= "type" and keyName ~= "minimum" and keyName ~= "maximum" and keyName ~= "step"
-                    and not ((nameMode == "event" or nameMode == "struct") and keyName == "name") then
-                    error(`{context}: unknown {kind} shape key '{keyName}'`)
-                end
             end
         elseif kind == "struct" then
             local fields = shape:readproperty(types.singleton("fields"))
@@ -665,30 +643,9 @@ type function checkedSchema(schema, nativeTypes)
             if #fieldTypes > 8 then error(`{context}: struct has more than 8 fields`) end
             local names = {}
             for index, field in ipairs(fieldTypes) do
-                field = schemaTable(field)
-                local childContext = `{context}, struct field {index}`
-                if not field:is("table") then error(`{childContext}: field must be a table`) end
-                local childName = field:readproperty(types.singleton("name"))
-                if not childName or childName.tag ~= "singleton" or type(childName:value()) ~= "string" then
-                    error(`{childContext}: struct field name must be a string literal`)
-                end
-                local literalName = childName:value()
-                if names[literalName] then error(`{childContext}: duplicate struct field name '{literalName}'`) end
-                names[literalName] = true
-                if checkShape(field, childContext, "struct", depth) then containsReferences = true end
+                checkShape(field, `{context}, struct field {index}`, "struct", depth, names)
             end
         elseif kind == "taggedUnion" then
-            for key in shape:properties() do
-                if key.tag ~= "singleton" or type(key:value()) ~= "string" then
-                    error(`{context}: tagged union shape keys must be literal strings`)
-                end
-                local keyName = key:value()
-                if keyName ~= "type" and keyName ~= "tag" and keyName ~= "variants"
-                    and not ((nameMode == "event" or nameMode == "struct") and keyName == "name") then
-                    error(`{context}: unknown tagged union shape key '{keyName}'`)
-                end
-            end
-
             local tag = shape:readproperty(types.singleton("tag"))
             if not tag or tag.tag ~= "singleton" or type(tag:value()) ~= "string"
                 or #tag:value() < 1 or #tag:value() > 32
@@ -720,9 +677,7 @@ type function checkedSchema(schema, nativeTypes)
                 local fieldTypes = orderedParameters(variant:readproperty(types.singleton("fields")),
                     context, "tagged union variant fields")
                 if #fieldTypes > 7 then error(`{context}: tagged union variants allow at most 7 fields`) end
-                if checkShape(variant, `{context}, variant '{variantName:value()}'`, "anonymous", depth) then
-                    containsReferences = true
-                end
+                checkShape(variant, `{context}, variant '{variantName:value()}'`, "anonymous", depth)
                 for index, field in ipairs(fieldTypes) do
                     field = schemaTable(field)
                     local branchFieldName = field:readproperty(types.singleton("name"))
@@ -756,26 +711,13 @@ type function checkedSchema(schema, nativeTypes)
             if kind == "array" and childKind == "optional" then
                 error(`{context}: array element cannot be optional`)
             elseif kind == "set" then
-                local integerElement = childKind == "u8" or childKind == "u16" or childKind == "u24" or childKind == "u32"
-                    or childKind == "i8" or childKind == "i16" or childKind == "i24" or childKind == "i32"
+                local integerElement = isIntegerKind(childKind)
                 if not integerElement and childKind ~= "boolean" and childKind ~= "string" and childKind ~= "enum" and childKind ~= "robloxEnum" then
                     error(`{context}: set element must be boolean, string, integer, or enum`)
                 end
             end
-            if checkShape(element, `{context}, {kind} element`, "anonymous", depth) then containsReferences = true end
+            checkShape(element, `{context}, {kind} element`, "anonymous", depth)
         elseif kind == "map" then
-            for key in shape:properties() do
-                if key.tag ~= "singleton" or type(key:value()) ~= "string" then
-                    error(`{context}: map shape keys must be literal strings`)
-                end
-                local keyName = key:value()
-                if keyName ~= "type" and keyName ~= "key" and keyName ~= "value"
-                    and keyName ~= "maximumSize" and keyName ~= "minimumSize"
-                    and not ((nameMode == "event" or nameMode == "struct") and keyName == "name") then
-                    error(`{context}: unknown map shape key '{keyName}'`)
-                end
-            end
-
             local maximumSize = shape:readproperty(types.singleton("maximumSize"))
             if not maximumSize or not maximumSize:issubtypeof(types.number) then
                 error(`{context}: map maximumSize must be number`)
@@ -790,8 +732,7 @@ type function checkedSchema(schema, nativeTypes)
             local keyKind = key:readproperty(types.singleton("type"))
             if not keyKind or keyKind.tag ~= "singleton" then error(`{context}: map key type must be a singleton`) end
             local keyName = keyKind:value()
-            local integerKey = keyName == "u8" or keyName == "u16" or keyName == "u24" or keyName == "u32"
-                or keyName == "i8" or keyName == "i16" or keyName == "i24" or keyName == "i32"
+            local integerKey = isIntegerKind(keyName)
             if keyName ~= "string" and keyName ~= "robloxEnum" and not integerKey then
                 error(`{context}: map key must be string or integer`)
             end
@@ -803,7 +744,7 @@ type function checkedSchema(schema, nativeTypes)
             if valueKind and valueKind.tag == "singleton" and valueKind:value() == "optional" then
                 error(`{context}: map value cannot be optional`)
             end
-            if checkShape(value, `{context}, map value`, "anonymous", depth) then containsReferences = true end
+            checkShape(value, `{context}, map value`, "anonymous", depth)
         elseif kind == "enum" then
             local values = shape:readproperty(types.singleton("values"))
             local literals = orderedParameters(values, context, "enum values")
@@ -828,19 +769,30 @@ type function checkedSchema(schema, nativeTypes)
             if childKind and childKind.tag == "singleton" and childKind:value() == "optional" then
                 error(`{context}: nested optional shapes are not supported`)
             end
-            if checkShape(value, `{context}, optional value`, "anonymous", depth) then containsReferences = true end
+            checkShape(value, `{context}, optional value`, "anonymous", depth)
         elseif kind ~= "boolean" and kind ~= "string" and not integerKind and kind ~= "Color3" then
             error(`{context}: unsupported field type '{kind}'`)
         end
-        return containsReferences
+        checkShapeKeys(shape, fieldKind, schemaTypes, context)
     end
 
+    local function checkTuple(fields, context)
+        local names = {}
+        for index, field in fields do
+            checkShape(field, `{context}, field {index}`, "event", 0, names)
+        end
+    end
+
+    local endpointCount = 0
     for eventName, property in events:properties() do
+        endpointCount += 1
+        if endpointCount > 64 then error("events and requests must contain at most 64 endpoints") end
         local event = schemaTable(property.read)
         local eventContext = if eventName.tag == "singleton"
             then `event '{eventName:value()}'`
             else "event with non-literal name"
         if not event or not event:is("table") then error(`{eventContext} must be a table`) end
+        checkKeys(event, "event", eventContext)
         local id = event:readproperty(types.singleton("id"))
         local direction = event:readproperty(types.singleton("direction"))
         local fields = event:readproperty(types.singleton("fields"))
@@ -871,6 +823,7 @@ type function checkedSchema(schema, nativeTypes)
             error(`{eventContext}: timestampWindow must be number`)
         end
         local fieldTypes = orderedParameters(fields, eventContext, "fields")
+        if #fieldTypes > 8 then error(`{eventContext}: event has more than 8 fields`) end
         if timestampWindow and timestampWindow.tag ~= "nil" then
             if direction.tag ~= "singleton" or direction:value() ~= "ClientToServer" then
                 error(`{eventContext}: timestampWindow requires ClientToServer direction`)
@@ -896,27 +849,20 @@ type function checkedSchema(schema, nativeTypes)
                 error(`{eventContext}: serverTime maximum must be at least 2^40`)
             end
         end
-        for fieldIndex, field in fieldTypes do
-            local fieldContext = `{eventContext}, field {fieldIndex}`
-            checkShape(field, fieldContext, "event", 0)
-        end
+        checkTuple(fieldTypes, eventContext)
     end
     local requests = schema:readproperty(types.singleton("requests"))
     if requests then
         if requests.tag ~= "table" then error("definition requests must be a table") end
         if requests:readindexer() then error("requests require literal keys") end
         for requestName, property in requests:properties() do
+            endpointCount += 1
+            if endpointCount > 64 then error("events and requests must contain at most 64 endpoints") end
             local method = schemaTable(property.read)
             local context = if requestName.tag == "singleton"
                 then `request '{requestName:value()}'` else "request with non-literal name"
             if not method or method.tag ~= "table" then error(`{context} must be a table`) end
-            for key in method:properties() do
-                if key.tag ~= "singleton" or type(key:value()) ~= "string"
-                    or (key:value() ~= "id" and key:value() ~= "request" and key:value() ~= "response"
-                        and key:value() ~= "direction" and key:value() ~= "concurrency" and key:value() ~= "refusals") then
-                    error(`{context}: request shape contains an unknown key`)
-                end
-            end
+            checkKeys(method, "request", `{context}: request shape`)
             local id = method:readproperty(types.singleton("id"))
             if not id or not id:issubtypeof(types.number) then error(`{context}: request id must be number`) end
             local direction = method:readproperty(types.singleton("direction"))
@@ -935,26 +881,24 @@ type function checkedSchema(schema, nativeTypes)
             end
             local fields = orderedParameters(method:readproperty(types.singleton("request")), context, "request fields")
             if #fields > 8 then error(`{context}: request has more than 8 fields`) end
-            for index, field in fields do
-                checkShape(field, `{context}, field {index}`, "event", 0)
-            end
+            checkTuple(fields, context)
             checkShape(method:readproperty(types.singleton("response")), `{context}, response`, "anonymous", 0)
         end
     end
     return schema
 end
 
-type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, depth)
+type function shapeType(shape, vector2, vector3, cframe, color3, schemaTypes, depth)
     shape = schemaTable(shape)
     if not shape or not shape:is("table") then error("shape must be a table") end
     local kindType = shape:readproperty(types.singleton("type"))
     if not kindType or kindType.tag ~= "singleton" then error("shape type must be a singleton") end
     local kind = kindType:value()
-    if nativeTypes:readproperty(kindType) then
+    if schemaTypes:readproperty(types.singleton("native")):readproperty(kindType) then
         if (kind == "NumberSequence" or kind == "ColorSequence") and depth >= 4 then
             error("shape exceeds maximum composite depth of 4")
         end
-        return nativeShapeType(shape, nativeTypes)
+        return nativeShapeType(shape, schemaTypes, nil)
     end
     local composite = kind == "struct" or kind == "array" or kind == "optional" or kind == "set"
         or kind == "map"
@@ -963,8 +907,7 @@ type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, de
         if depth >= 4 then error("shape exceeds maximum composite depth of 4") end
         depth += 1
     end
-    local integerKind = kind == "u8" or kind == "u16" or kind == "u24" or kind == "u32"
-        or kind == "i8" or kind == "i16" or kind == "i24" or kind == "i32"
+    local integerKind = isIntegerKind(kind)
     if kind == "boolean" then
         return types.boolean
     elseif kind == "string" then
@@ -981,17 +924,9 @@ type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, de
         return color3
     elseif kind == "enum" then
         local values = shape:readproperty(types.singleton("values"))
-        if not values or values.tag ~= "intersection" then error("enum values must be ordered") end
-        local ordered = nil
-        for _, part in values:components() do
-            if part.tag == "table" then
-                local indexer = part:readindexer()
-                if indexer and indexer.index.tag == "never" then ordered = indexer.result end
-            end
-        end
-        if not ordered or ordered.tag ~= "function" then error("enum values lack ordered metadata") end
+        local items = orderedParameters(values, nil, "enum values")
         local result = nil
-        for _, value in ordered:parameters().head or {} do
+        for _, value in items do
             if value.tag ~= "singleton" or type(value:value()) ~= "string" then
                 error("enum values must be string literals")
             end
@@ -1002,24 +937,16 @@ type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, de
         return result
     elseif kind == "struct" then
         local fields = shape:readproperty(types.singleton("fields"))
-        if not fields or fields.tag ~= "intersection" then error("struct fields must be ordered") end
-        local ordered = nil
-        for _, part in fields:components() do
-            if part.tag == "table" then
-                local indexer = part:readindexer()
-                if indexer and indexer.index.tag == "never" then ordered = indexer.result end
-            end
-        end
-        if not ordered or ordered.tag ~= "function" then error("struct fields lack ordered metadata") end
+        local items = orderedParameters(fields, nil, "struct fields")
         local result = types.newtable()
-        for _, field in ordered:parameters().head or {} do
+        for _, field in items do
             field = schemaTable(field)
             if field.tag ~= "table" then error("struct field must be a table") end
             local name = field:readproperty(types.singleton("name"))
             if not name or name.tag ~= "singleton" or type(name:value()) ~= "string" then
                 error("struct field name must be a string literal")
             end
-            local valueType = shapeType(field, vector2, vector3, cframe, color3, nativeTypes, depth)
+            local valueType = shapeType(field, vector2, vector3, cframe, color3, schemaTypes, depth)
             result:setproperty(name, valueType)
         end
         return result
@@ -1035,7 +962,7 @@ type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, de
             if label.tag ~= "singleton" or type(label:value()) ~= "string" or not property.read then
                 error("tagged union variants require literal readable entries")
             end
-            local branch = shapeType(property.read, vector2, vector3, cframe, color3, nativeTypes, depth)
+            local branch = shapeType(property.read, vector2, vector3, cframe, color3, schemaTypes, depth)
             if branch.tag ~= "table" then error("tagged union variant must produce a table") end
             branch:setproperty(types.singleton(tag:value()), types.singleton(label:value()))
             result = if result then types.unionof(result, branch) else branch
@@ -1054,13 +981,12 @@ type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, de
             error("set element cannot be optional")
         end
         if kind == "set" then
-            local integerElement = elementName == "u8" or elementName == "u16" or elementName == "u24" or elementName == "u32"
-                or elementName == "i8" or elementName == "i16" or elementName == "i24" or elementName == "i32"
+            local integerElement = isIntegerKind(elementName)
             if not integerElement and elementName ~= "boolean" and elementName ~= "string" and elementName ~= "enum" and elementName ~= "robloxEnum" then
                 error("set element must be boolean, string, integer, or enum")
             end
         end
-        local elementType = shapeType(element, vector2, vector3, cframe, color3, nativeTypes, depth)
+        local elementType = shapeType(element, vector2, vector3, cframe, color3, schemaTypes, depth)
         local result = types.newtable()
         if kind == "array" then
             result:setindexer(types.number, elementType)
@@ -1085,16 +1011,15 @@ type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, de
         local keyKind = key:readproperty(types.singleton("type"))
         if not keyKind or keyKind.tag ~= "singleton" then error("map key type must be a singleton") end
         local keyName = keyKind:value()
-        local integerKey = keyName == "u8" or keyName == "u16" or keyName == "u24" or keyName == "u32"
-            or keyName == "i8" or keyName == "i16" or keyName == "i24" or keyName == "i32"
+        local integerKey = isIntegerKind(keyName)
         if keyName ~= "string" and keyName ~= "robloxEnum" and not integerKey then error("map key must be string or integer") end
         local valueKind = value:readproperty(types.singleton("type"))
         if valueKind and valueKind.tag == "singleton" and valueKind:value() == "optional" then
             error("map value cannot be optional")
         end
         local result = types.newtable()
-        result:setindexer(shapeType(key, vector2, vector3, cframe, color3, nativeTypes, depth),
-            shapeType(value, vector2, vector3, cframe, color3, nativeTypes, depth))
+        result:setindexer(shapeType(key, vector2, vector3, cframe, color3, schemaTypes, depth),
+            shapeType(value, vector2, vector3, cframe, color3, schemaTypes, depth))
         return result
     elseif kind == "optional" then
         local value = schemaTable(shape:readproperty(types.singleton("value")))
@@ -1103,12 +1028,12 @@ type function shapeType(shape, vector2, vector3, cframe, color3, nativeTypes, de
         if valueKind and valueKind.tag == "singleton" and valueKind:value() == "optional" then
             error("nested optional shapes are not supported")
         end
-        return types.optional(shapeType(value, vector2, vector3, cframe, color3, nativeTypes, depth))
+        return types.optional(shapeType(value, vector2, vector3, cframe, color3, schemaTypes, depth))
     end
     error(`unsupported shape type '{kind}'`)
 end
 
-type function eventMap(schema, serverSide, player, relayError, connection, vector2, vector3, cframe, color3, nativeTypes)
+type function eventMap(schema, serverSide, player, relayError, connection, vector2, vector3, cframe, color3, schemaTypes)
     local events = schema:readproperty(types.singleton("events"))
     if not events then error("schema lacks events") end
     local result = types.newtable()
@@ -1133,20 +1058,10 @@ type function eventMap(schema, serverSide, player, relayError, connection, vecto
         if not direction or direction.tag ~= "singleton" then error("direction must be a singleton") end
         local fields = event:readproperty(types.singleton("fields"))
         if not fields then error("event lacks fields") end
-        local ordered = nil
-        if fields.tag == "intersection" then
-            for _, part in fields:components() do
-                if part.tag == "table" then
-                    local indexer = part:readindexer()
-                    if indexer and indexer.index.tag == "never" then ordered = indexer.result end
-                end
-            end
-        end
-        if not ordered or ordered.tag ~= "function" then error("fields lack ordered metadata") end
-        local fieldPack: { type } = ordered:parameters().head or {}
+        local fieldPack = orderedParameters(fields, nil, "fields")
         local payload = {}
         for _, field in ipairs(fieldPack) do
-            table.insert(payload, shapeType(field, vector2, vector3, cframe, color3, nativeTypes, 0))
+            table.insert(payload, shapeType(field, vector2, vector3, cframe, color3, schemaTypes, 0))
         end
         local handle = types.newtable()
         local c2s = direction:value() == "ClientToServer"
@@ -1202,7 +1117,7 @@ type function eventMap(schema, serverSide, player, relayError, connection, vecto
                     if not c2s and timestampKind and timestampKind.tag == "singleton"
                         and timestampKind:value() == "f64" and optionalValueKind
                         and optionalValueKind.tag == "singleton" and optionalValueKind:value() ~= "optional" then
-                        streamStateType = shapeType(optionalShape, vector2, vector3, cframe, color3, nativeTypes, 0)
+                        streamStateType = shapeType(optionalShape, vector2, vector3, cframe, color3, schemaTypes, 0)
                     end
                 end
                 if streamStateType then
@@ -1243,7 +1158,7 @@ type function eventMap(schema, serverSide, player, relayError, connection, vecto
     return result
 end
 
-type function requestMap(schema, serverSide, player, relayError, connection, vector2, vector3, cframe, color3, nativeTypes)
+type function requestMap(schema, serverSide, player, relayError, connection, vector2, vector3, cframe, color3, schemaTypes)
     local result = types.newtable()
     local requests = schema:readproperty(types.singleton("requests"))
     if not requests then return result end
@@ -1257,21 +1172,12 @@ type function requestMap(schema, serverSide, player, relayError, connection, vec
             isClientToServer = direction:value() == "ClientToServer"
         end
         local fields = method:readproperty(types.singleton("request"))
-        local ordered
-        if fields and fields.tag == "intersection" then
-            for _, part in fields:components() do
-                if part.tag == "table" then
-                    local indexer = part:readindexer()
-                    if indexer and indexer.index.tag == "never" then ordered = indexer.result end
-                end
-            end
-        end
-        if not ordered or ordered.tag ~= "function" then error("request fields lack ordered metadata") end
+        local items = orderedParameters(fields, nil, "request fields")
         local payload = {}
-        for _, field in ordered:parameters().head or {} do
-            table.insert(payload, shapeType(field, vector2, vector3, cframe, color3, nativeTypes, 0))
+        for _, field in items do
+            table.insert(payload, shapeType(field, vector2, vector3, cframe, color3, schemaTypes, 0))
         end
-        local response = shapeType(method:readproperty(types.singleton("response")), vector2, vector3, cframe, color3, nativeTypes, 0)
+        local response = shapeType(method:readproperty(types.singleton("response")), vector2, vector3, cframe, color3, schemaTypes, 0)
         local handle = types.newtable()
         local server = serverSide:value()
         if server == isClientToServer then
@@ -1322,7 +1228,7 @@ type function requestMap(schema, serverSide, player, relayError, connection, vec
     return result
 end
 
-type function queueSessionMethods(schema, serverSide, sessionBase, player, relayError, vector2, vector3, cframe, color3, nativeTypes, stateOptions)
+type function queueSessionMethods(schema, serverSide, sessionBase, player, relayError, vector2, vector3, cframe, color3, schemaTypes, stateOptions)
     local events = schema:readproperty(types.singleton("events"))
     if not events then error("schema lacks events") end
     local batchEvents = types.newtable()
@@ -1342,19 +1248,10 @@ type function queueSessionMethods(schema, serverSide, sessionBase, player, relay
             local queueMode = queue:value()
             if sending and (queueMode == "Batch" or queueMode == "State") then
                 local fields = event:readproperty(types.singleton("fields"))
-                local ordered
-                if fields and fields.tag == "intersection" then
-                    for _, part in fields:components() do
-                        if part.tag == "table" then
-                            local indexer = part:readindexer()
-                            if indexer and indexer.index.tag == "never" then ordered = indexer.result end
-                        end
-                    end
-                end
-                if not ordered or ordered.tag ~= "function" then error("fields lack ordered metadata") end
+                local items = orderedParameters(fields, nil, "fields")
                 local payload = {}
-                for _, field in ordered:parameters().head or {} do
-                    table.insert(payload, shapeType(field, vector2, vector3, cframe, color3, nativeTypes, 0))
+                for _, field in items do
+                    table.insert(payload, shapeType(field, vector2, vector3, cframe, color3, schemaTypes, 0))
                 end
                 local timestampWindow = event:readproperty(types.singleton("timestampWindow"))
                 local autoTimestamp = not server and timestampWindow ~= nil and timestampWindow.tag ~= "nil"
@@ -1533,15 +1430,15 @@ type function withMaps(base, events, requests, queueMethods)
 end
 
 export type ServerSession<S> = withMaps<ServerSessionBase,
-    eventMap<S, true, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, NativePayloadTypes>,
-    requestMap<S, true, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, NativePayloadTypes>,
-    queueSessionMethods<S, true, ServerSessionBase, Player, RelayError, Vector2, Vector3, CFrame, Color3, NativePayloadTypes, StateOptions>>
+    eventMap<S, true, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, SchemaTypes>,
+    requestMap<S, true, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, SchemaTypes>,
+    queueSessionMethods<S, true, ServerSessionBase, Player, RelayError, Vector2, Vector3, CFrame, Color3, SchemaTypes, StateOptions>>
 export type ClientSession<S> = withMaps<ClientSessionBase,
-    eventMap<S, false, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, NativePayloadTypes>,
-    requestMap<S, false, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, NativePayloadTypes>,
-    queueSessionMethods<S, false, ClientSessionBase, Player, RelayError, Vector2, Vector3, CFrame, Color3, NativePayloadTypes, StateOptions>>
+    eventMap<S, false, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, SchemaTypes>,
+    requestMap<S, false, Player, RelayError, Connection, Vector2, Vector3, CFrame, Color3, SchemaTypes>,
+    queueSessionMethods<S, false, ClientSessionBase, Player, RelayError, Vector2, Vector3, CFrame, Color3, SchemaTypes, StateOptions>>
 
-type DefineSignature = <S>(S) -> (Definition<checkedSchema<S, NativePayloadTypes>>?, RelayError?)
+type DefineSignature = <S>(S) -> (Definition<checkedSchema<S, SchemaTypes>>?, RelayError?)
 type InspectSignature = <S>(Definition<S>) -> (DefinitionInspection?, RelayError?)
 type CreateServerSignature = <S>(Definition<S>, ServerOptions) -> (ServerSession<S>?, RelayError?)
 type CreateClientSignature = <S>(Definition<S>, ClientOptions) -> (ClientSession<S>?, RelayError?)

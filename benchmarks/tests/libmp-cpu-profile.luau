@@ -1,13 +1,18 @@
 local CpuProfile = require("../quick/CpuProfile")
+local serde = require("@lune/serde")
 local snapshot = buffer.create(1)
 
 local function makeLib(steps: { any }, options: any?)
 	options = options or {}
+	local cpuThreads = if options.multipleCpuThreads then { 11, 13 } else { 11 }
+	local threads = table.clone(cpuThreads)
+	threads[#threads + 1] = 12
 	local counts = {
 		opened = 0,
 		frameFetches = 0,
 		threadFetches = 0,
 		timerFetches = 0,
+		timerQueries = {},
 		threadArrayDisposed = false,
 		iteratorDisposed = false,
 		sessionDisposed = false,
@@ -38,7 +43,8 @@ local function makeLib(steps: { any }, options: any?)
 	local iterator = {
 		Configure = function(_, config)
 			assert(config.SkipGpuThreads and config.SkipTimestampNormalization == false)
-			assert(config.TimerIds[1] == 7 and #config.ThreadIds == 1 and config.ThreadIds[1] == 11)
+			assert(config.TimerIds[1] == 7 and #config.ThreadIds == #cpuThreads)
+			for index, threadId in cpuThreads do assert(config.ThreadIds[index] == threadId) end
 		end,
 		GetState = function() return state end,
 		Step = function()
@@ -63,25 +69,33 @@ local function makeLib(steps: { any }, options: any?)
 		end,
 		GetThreadIds = function()
 			return {
-				Size = function() return 2 end,
-				Get = function(_, index) return ({ 11, 12 })[index + 1] end,
+				Size = function() return #threads end,
+				Get = function(_, index) return threads[index + 1] end,
 				Dispose = function() counts.threadArrayDisposed = true end,
 			}
 		end,
 		FetchThreadDesc = function(_, threadId)
 			counts.threadFetches += 1
-			return { ThreadId = threadId, ThreadName = if threadId == 11 then "Main" else "GPU", IsGpu = threadId == 12 }
+			return { ThreadId = threadId, ThreadName = if threadId == 12 then "GPU"
+				else if threadId == 11 then "Main" else "Worker", IsGpu = threadId == 12 }
 		end,
 		FindTimerIds = function(_, marker, caseSensitive)
 			assert(caseSensitive == true)
+			table.insert(counts.timerQueries, marker)
 			if marker == "Work" then return { 7 } end
 			assert(options.stages, "unexpected stage query")
-			return if marker == "Work/sv" then { 8 } else { 9 }
+			local ids = {
+				["Work/sv"] = { 8 }, ["Work/sh"] = { 9 }, ["Work/ct"] = { 10 }, ["Work/fs"] = { 11 },
+				["Work/dv"] = { 12 }, ["Work/ln"] = { 13 }, ["Work/ci"] = { 14 }, ["Work/em"] = { 15 },
+			}
+			return ids[marker] or {}
 		end,
 		FetchTimerDesc = function(_, timerId)
 			counts.timerFetches += 1
-			return { TimerId = timerId, TimerName = if timerId == 7 then "Work"
-				else if timerId == 8 then "Work/sv" else "Work/sh" }
+			local names = { [7] = "Work", [8] = "Work/sv", [9] = "Work/sh", [10] = "Work/ct", [11] = "Work/fs",
+				[12] = "Work/dv", [13] = "Work/ln", [14] = "Work/ci", [15] = "Work/em" }
+			return { TimerId = timerId, TimerName = if timerId == options.badStageDescriptionAt
+				then "unexpected" else names[timerId] }
 		end,
 		CreateLogIterator = function() return iterator end,
 		Dispose = function() counts.sessionDisposed = true end,
@@ -122,19 +136,78 @@ assert(counts.threadArrayDisposed and counts.iteratorDisposed and counts.session
 assert(counts.frameFetches == 3 and counts.threadFetches == 2 and counts.timerFetches == 1)
 assert(#report.slowFrames == 3 and report.slowFrames[1].frameId == 1
 	and report.slowFrames[1].durationMs == 2.25, "slow frames use the CPU tick scale and deterministic tie order")
-local stagesLib = makeLib({ event("enter", 100), event("enter", 110, { timerId = 8 }),
-	event("exit", 120, { timerId = 8 }), event("enter", 130, { timerId = 9 }),
-	event("exit", 140, { timerId = 9 }), event("exit", 150) }, { stages = true })
+local stagesLib = makeLib({
+	event("enter", 90, { timerId = 10, frameId = 2, absoluteId = 102, threadId = 13 }),
+	event("exit", 94, { timerId = 10, frameId = 2, absoluteId = 102, threadId = 13 }),
+	event("enter", 100), event("enter", 110, { timerId = 8 }), event("exit", 120, { timerId = 8 }),
+	event("enter", 123, { timerId = 10, threadId = 13 }), event("exit", 129, { timerId = 10, threadId = 13 }),
+	event("enter", 128, { timerId = 11 }), event("exit", 138, { timerId = 11 }),
+	event("enter", 140, { timerId = 9 }), event("exit", 145, { timerId = 9 }), event("exit", 150),
+}, { stages = true, multipleCpuThreads = true })
 local stages = CpuProfile.read(stagesLib, snapshot, "Work", "Work")
-assert(stages.pairCount == 1 and stages.meanDurationMs == 12.5 and #stages.stages == 2)
+assert(stages.pairCount == 1 and stages.meanDurationMs == 12.5 and #stages.stages == 4)
 assert(stages.stages[1].pairCount == 1 and stages.stages[1].totalDurationMs == 2.5
-	and stages.stages[2].pairCount == 1 and stages.stages[2].totalDurationMs == 2.5,
+	and stages.stages[2].name == "send.handoff" and stages.stages[2].pairCount == 1
+	and stages.stages[2].totalDurationMs == 1.25
+	and stages.stages[3].name == "send.check-transport" and stages.stages[3].pairCount == 2
+	and stages.stages[3].totalDurationMs == 2.5
+	and stages.stages[4].name == "send.fire-server" and stages.stages[4].pairCount == 1
+	and stages.stages[4].totalDurationMs == 2.5,
 	"stage totals must remain separate from inclusive marked-work totals")
+assert(stages.rootCoverage.windowFrames == 3 and stages.rootCoverage.framesWithPairs == 1
+	and stages.rootCoverage.pairCount == 1 and stages.scan.state == "step-false-incomplete",
+	"root coverage summarizes the selected window and pairs from the partial scan")
+assert(stages.frames[2].rootCoverage.pairCount == 0
+	and stages.frames[2].stageTotals["send.check-transport"].threadTotals["13"].pairCount == 1
+	and stages.frames[2].stageTotals["send.check-transport"].threadTotals["13"].totalDurationMs == 1,
+	"frame and thread stage totals retain work even when the root marker was not paired")
+assert(stages.frames[3].rootCoverage.threads["11"] == 1
+	and stages.frames[3].stageTotals["send.check-transport"].threadTotals["13"].pairCount == 1,
+	"root coverage and stage totals retain thread identity")
+assert(#serde.encode("json", stages) > 0, "per-frame thread dictionaries remain JSON-serializable")
+local probeSuffixes = { descriptor = "dv", names = "ln", identity = "ci", empty = "em" }
+local probeTimerIds = { descriptor = 12, names = 13, identity = 14, empty = 15 }
+for _, probe in { "descriptor", "names", "identity", "empty" } do
+	local suffix, timerId = probeSuffixes[probe], probeTimerIds[probe]
+	local probeLib, probeCounts = makeLib({
+		event("enter", 100), event("enter", 110, { timerId = timerId }),
+		event("exit", 114, { timerId = timerId }), event("exit", 120),
+	}, { stages = true })
+	local probeReport = CpuProfile.read(probeLib, snapshot, "Work", "Work", probe)
+	local probeStage = probeReport.stages[5]
+	assert(probeReport.status == "observed" and probeReport.transportProbe == probe
+		and #probeReport.stages == 5 and probeStage.name == "transport." .. probe
+		and probeStage.pairCount == 1 and probeStage.totalDurationMs == 1
+		and probeReport.frames[3].stageTotals[probeStage.name].threadTotals["11"].pairCount == 1,
+		`selected transport probe is retained by frame and thread: {probe}`)
+	assert(#probeCounts.timerQueries == 6 and probeCounts.timerQueries[6] == "Work/" .. suffix
+		and table.find(probeCounts.timerQueries, "Work/dv") == (if probe == "descriptor" then 6 else nil)
+		and table.find(probeCounts.timerQueries, "Work/ln") == (if probe == "names" then 6 else nil)
+		and table.find(probeCounts.timerQueries, "Work/ci") == (if probe == "identity" then 6 else nil)
+		and table.find(probeCounts.timerQueries, "Work/em") == (if probe == "empty" then 6 else nil),
+		`only the selected transport timer is queried: {probe}`)
+end
+local invalidProbe = CpuProfile.read(makeLib({}, { stages = true }), snapshot, "Work", "Work", "unknown")
+assert(invalidProbe.status == "failed" and invalidProbe.reason == "transport-probe-invalid",
+	"unrecognized transport probes fail closed")
 local rendered = CpuProfile.render(stages)
 assert(string.find(rendered, "scan=step-false-incomplete (partial)", 1, true)
 	and string.find(rendered, "send.validate-encode: 1 pairs", 1, true)
+	and string.find(rendered, "exact marker pairs=0", 1, true)
+	and string.find(rendered, "send.check-transport: no pair observed", 1, true)
 	and string.find(rendered, "slow frames in scanned window", 1, true)
 	and string.find(rendered, "timing/ranking unqualified", 1, true), "compact reports retain capture limits")
+local earlyFailure = CpuProfile.read(makeLib({}, { stages = true, badStageDescriptionAt = 10 }), snapshot, "Work", "Work")
+assert(earlyFailure.status == "failed" and earlyFailure.reason == "stage-timer-descriptor-invalid"
+	and earlyFailure.rootCoverage.windowFrames == #earlyFailure.frames and earlyFailure.rootCoverage.windowFrames == 3
+	and earlyFailure.scan.state == "not-started"
+	and string.find(CpuProfile.render(earlyFailure), "stage totals unavailable", 1, true),
+	"window frame count remains selected-frame metadata before scanning starts")
+local legacyRendered = CpuProfile.render({ side = "client", status = "observed", reason = "",
+	scan = { state = "step-false-incomplete" }, pairCount = 0, stages = {},
+	slowFrames = { { frameId = 3, absoluteId = 103, durationMs = 2 } } })
+assert(string.find(legacyRendered, "exact marker coverage unavailable", 1, true),
+	"reports created before frame-level coverage remain renderable")
 local invalidPrefix = CpuProfile.read(stagesLib, snapshot, "Work", "Other")
 assert(invalidPrefix.status == "failed" and invalidPrefix.reason == "stage-prefix-invalid")
 local metadataLib = makeLib({ event("enter", 100), event("label", 0), event("event", 0), event("exit", 120) })
@@ -213,10 +286,11 @@ invalid.unknown = true
 local invalidLib, invalidCounts = makeLib({ invalid })
 local invalidReport = CpuProfile.read(invalidLib, snapshot, "Work")
 assert(invalidReport.status == "failed" and invalidReport.reason == "unknown-log-state")
+assert(invalidReport.scan.state == "scan-error", "invalid scan records receive a terminal state")
 assert(invalidCounts.threadArrayDisposed and invalidCounts.iteratorDisposed and invalidCounts.sessionDisposed,
 	"all LibMP resources must be disposed after a reader failure")
 
-local captureLib, captureCounts = makeLib({ event("enter", 100), event("exit", 120) })
+local captureLib, captureCounts = makeLib({ event("enter", 100), event("exit", 120) }, { stages = true })
 local controlCalls = {}
 captureLib.Control = {
 	IsBackendReady = function() table.insert(controlCalls, "ready"); return true end,
@@ -236,10 +310,11 @@ captureLib.Control = {
 	end,
 	ResetSlot = function(_, slot) table.insert(controlCalls, "reset:" .. slot); return true end,
 }
-local capture = CpuProfile.new(captureLib, false)
+local capture = CpuProfile.new(captureLib, false, "descriptor")
 assert(capture:begin())
-local captureReport = capture:finish("Work")
-assert(captureReport.status == "observed" and capture:latestSnapshot() == snapshot)
+local captureReport = capture:finish("Work", "Work")
+assert(captureReport.status == "observed" and captureReport.transportProbe == "descriptor"
+	and #captureReport.stages == 5 and capture:latestSnapshot() == snapshot)
 assert(capture:close())
 assert(table.concat(controlCalls, ",") == "ready,limit:16,profiler:true,ui:true,capture:true,capture:false,snapshot:1,save:1,reset:1,capture:false,ui:false,profiler:false")
 assert(captureCounts.sessionDisposed and captureCounts.iteratorDisposed)

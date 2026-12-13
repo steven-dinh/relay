@@ -78,3 +78,35 @@ Relay.createClient(definition, { startupTimeoutSeconds = "late" })
 Relay.createServer(definition, { inboundRate = {
     perPlayer = { capacity = "many", refillPerSecond = 1 }, aggregate = { capacity = 100, refillPerSecond = 10 },
 } })
+
+local overfull = Relay.define({ name = "Overfull", version = 1, events = {
+    Input = s.clientToServer(1, s.ordered(
+        s.field("a", s.u8()), s.field("b", s.u8()), s.field("c", s.u8()),
+        s.field("d", s.u8()), s.field("e", s.u8()), s.field("f", s.u8()),
+        s.field("g", s.u8()), s.field("h", s.u8()), (s.field("i", s.u8()))
+    )),
+} })
+print(overfull)
+
+local empty = s.clientToServer(1, s.ordered())
+local rootKey = Relay.define({ name = "RootKey", version = 1, events = { Input = empty }, extra = true })
+local eventKey = Relay.define({ name = "EventKey", version = 1, events = {
+    Input = { id = 1, direction = "ClientToServer" :: "ClientToServer", fields = s.ordered(), extra = true },
+} })
+local fieldKey = Relay.define({ name = "FieldKey", version = 1, events = {
+    Input = s.clientToServer(1, s.ordered({ name = "n", type = "u8" :: "u8", extra = true })),
+} })
+local childKey = Relay.define({ name = "ChildKey", version = 1, events = {}, requests = {
+    Read = s.request(1, s.ordered(), s.optional({ type = "boolean" :: "boolean", extra = true })),
+} })
+local duplicate = s.ordered(s.field("n" :: "n", s.u8()), (s.field("n" :: "n", s.boolean())))
+local duplicateEvent = Relay.define({ name = "DuplicateEvent", version = 1, events = {
+    Input = s.clientToServer(1, duplicate),
+} })
+local duplicateRequest = Relay.define({ name = "DuplicateRequest", version = 1, events = {}, requests = {
+    Read = s.request(1, duplicate, s.u8()),
+} })
+local tooMany = Relay.define({ name = "TooMany", version = 1, events = require("./endpoint-limit-events"),
+    requests = { One = s.request(64, s.ordered(), s.u8()), Two = s.request(65, s.ordered(), s.u8()) },
+})
+print(rootKey, eventKey, fieldKey, childKey, duplicateEvent, duplicateRequest, tooMany)

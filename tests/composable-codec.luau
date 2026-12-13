@@ -458,6 +458,7 @@ local countedLengthBounds = luau.load(fs.readFile("src/internal/LengthBounds.lua
 local countedCodec = luau.load(fs.readFile("src/internal/CompositeCodec.luau"), {
     environment = { buffer = checkedBuffer, table = countedTable,
         require = function(path)
+            if path == "./ProtocolLimits" then return require("../src/internal/ProtocolLimits") end
             if path == "./InstanceRefs" then return require("../src/internal/InstanceRefs") end
             if path == "./Quantized" then return require("../src/internal/Quantized") end
             if path == "./CompactValues" then return require("../src/internal/CompactValues") end
@@ -470,21 +471,17 @@ local countedCodec = luau.load(fs.readFile("src/internal/CompositeCodec.luau"), 
     }, injectGlobals = true,
 })()
 local vector2Override, vector3Override
-local countedFrame = luau.load(fs.readFile("src/internal/Frame.luau"), {
-    environment = {
-        buffer = checkedBuffer,
-        Vector2 = { new = function(x, y)
-            operations.vector2 += 1
-            return if vector2Override then vector2Override(x, y) else roblox.Vector2.new(x, y)
-        end },
-        Vector3 = { new = function(x, y, z)
-            operations.vector3 += 1
-            return if vector3Override then vector3Override(x, y, z) else roblox.Vector3.new(x, y, z)
-        end },
-        CFrame = roblox.CFrame,
-        require = function(path) assert(path == "./CompositeCodec"); return countedCodec end,
-    }, injectGlobals = true,
-})()
+local countedFrame = require("./support/NativeCodec").loadFrame({
+    buffer = checkedBuffer,
+    Vector2 = { new = function(x, y)
+        operations.vector2 += 1
+        return if vector2Override then vector2Override(x, y) else roblox.Vector2.new(x, y)
+    end },
+    Vector3 = { new = function(x, y, z)
+        operations.vector3 += 1
+        return if vector3Override then vector3Override(x, y, z) else roblox.Vector3.new(x, y, z)
+    end },
+}, countedCodec)
 local singleOptionalEncode = countedFrame.compile(optional, "encode")
 local singleOptionalValidate = countedFrame.compile(optional, "validate")
 packCalls = 0

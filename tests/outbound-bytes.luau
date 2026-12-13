@@ -140,6 +140,15 @@ assert(serverDiagnostics.outboundBytes.capacity == 16 and table.isfrozen(serverD
 	and serverDiagnostics.counters.outboundByteRejected == 5
 	and serverDiagnostics.counters.outboundBytesCharged == 126,
 	"diagnostics expose the copied policy, refused attempts and weighted content charges")
+
+assert(native:Send(second, 7))
+local beforeOrderedFanout = #runtime.fires
+local orderedOk, orderedIssue, orderedSent = server.events.Ordered:SendTo({ first, second }, 11)
+assert(not orderedOk and orderedIssue.code == "OutboundRateLimited" and orderedSent == 0
+	and #runtime.fires == beforeOrderedFanout)
+assert(server.events.Ordered:Send(first, 12)
+	and buffer.readu32(runtime.fires[#runtime.fires].values[2], 7) == 2,
+	"a later recipient's refusal must preserve the first peer's budget and the next ordered serial")
 server:Destroy()
 assert(server:GetDiagnostics().inFlight == 0, "destroy releases session-owned state")
 
@@ -382,7 +391,7 @@ local rpcToken = assert(Definition.define({
 local rpcCompiled = Definition.get(rpcToken)
 local rpcRuntime = ServerRuntime.new()
 local rpcPlayer = rpcRuntime:addPlayer()
-local rpcServer = assert(rpcRuntime.server.create(rpcToken, serverOptions()))
+local rpcServer = assert(rpcRuntime.server.create(rpcToken, measuredOptions))
 assert(rpcServer:Start())
 local handlerCalls = 0
 rpcServer.requests.Echo:Connect(function(_, value)
@@ -403,6 +412,40 @@ assert(RpcFrame.peek(normalResponse, false, true).kind == 2 and buffer.len(norma
 	and handlerCalls == 2, "RPC application reply is charged; exhausted replies use one exempt kind-5 control")
 local rpcDiagnostics = rpcServer:GetDiagnostics().counters
 assert(rpcDiagnostics.outboundBytesCharged == 48 and rpcDiagnostics.outboundByteRejected == 1)
+local rpcTraffic = rpcServer:GetDiagnostics().traffic
+assert(rpcTraffic.channels.Reliable.sentBytes == 92
+	and rpcTraffic.endpoints[7].channels.Reliable.submittedRecords == 2
+	and rpcTraffic.endpoints[7].channels.Reliable.submittedBytes == 4
+	and rpcTraffic.endpoints[7].channels.Reliable.sentBytes == 4,
+	"an exempt v1 budget reply counts its envelope without the discarded body")
+
+do
+	local v2 = assert(Definition.define({
+		name = "BudgetReplyV2", version = 1, events = {},
+		outboundBytes = { capacity = 92, refillPerSecond = 1 },
+		requests = { Echo = { id = 7, refusals = true, request = {}, response = { type = "u8" } } },
+	}))
+	local host = ServerRuntime.new()
+	local player = host:addPlayer()
+	local session = assert(host.server.create(v2, measuredOptions))
+	assert(session.requests.Echo:Connect(function() return 1 end))
+	assert(session:Start())
+	local valid, body = Frame.compile(Definition.get(v2).requests.Echo.request, "encode")()
+	assert(valid)
+	for id = 1, 3 do
+		local packet = assert(RpcFrame.wrap(1, 7, id, "01234567-89ab-cdef-0123-456789abcdef", body, false, 2))
+		host:remote().OnServerEvent:Fire(player, 0, packet)
+	end
+	local snapshot = session:GetDiagnostics()
+	local traffic = snapshot.traffic
+	assert(#host.fires == 2 and RpcFrame.peek(host.fires[2].values[2], false, true, 0).kind == 5
+		and snapshot.counters.outboundBytesCharged == 92 and traffic.channels.Reliable.sentBytes == 92
+		and traffic.endpoints[7].channels.Reliable.submittedRecords == 2
+		and traffic.endpoints[7].channels.Reliable.submittedBytes == 4
+		and traffic.endpoints[7].channels.Reliable.sentBytes == 4,
+		"v2 reserves the fallback envelope and omits a reply when even that no longer fits")
+	session:Destroy()
+end
 
 local clientRuntime = ClientRuntime.create()
 local _, _, clientRemote = clientRuntime:transport(rpcCompiled.descriptor, false)

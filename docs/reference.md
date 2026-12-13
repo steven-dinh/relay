@@ -392,8 +392,8 @@ This section defines Relay's protocol, payload-size, and admission limits.
   nonzero server generation). Hello pays shared call/byte admission; these
   controls do not spend an application endpoint token. A byte policy must admit
   the 38-byte Hello for client startup to complete. No automatic retry is made.
-  A counted format-2 client batch or state frame pays one pair for its first logical
-  record, passes optional byte admission, then attempts another `N - 1` pairs for
+  A client batch or state frame in format 2 or 5 pays one pair for its first
+  logical record, passes optional byte admission, then attempts another `N - 1` pairs for
   the remaining declared records, using the original timestamp. A count that cannot
   be trusted costs only the first pair. Exhaustion aborts before record scanning
   or body copies; if all N pairs are admitted, a later malformed record keeps
@@ -478,7 +478,11 @@ grammars. Bounded Instance references are supported across immediate, queued,
 ordered and RPC routes as described below. Unbounded buffers,
 unbounded maps and recursive shapes remain unsupported.
 The shared definition determines event names, direction-specific methods, and
-ordered argument types for both sessions. Integer and float fields have Luau type
+ordered argument types for both sessions. For literal schemas, the Luau checker
+uses the same allowed keys as the runtime. It also flags repeated literal field
+names and more than 64 explicitly declared events and requests combined.
+Always check the result of `define` for dynamic keys, names and values.
+Integer and float fields have Luau type
 `number`; numeric bounds, integer checks, string byte limits, and game permissions
 still require runtime validation. Listener callbacks may ignore trailing arguments.
 
@@ -1607,8 +1611,10 @@ The six-number report uses the same local handoff units as FIFO. `selected`,
 queue before handoff, including a failed handoff; Relay does not retry. State
 Flush keeps the lane open, and GetStatus returns a frozen snapshot of its state,
 active/pending keys, pending body bytes, and one last flush result. Destroy is
-idempotent and clears timers, bodies, keys, and audience references. Closing also
-removes recipient rows from the lane's retained last-flush result so departed
+idempotent and clears timers, bodies, keys, and audience references. Destroying
+a lane during a handoff stops subsequent sends. The flush report counts completed
+handoffs and zero remaining keys. Bytes already reserved stay charged. Closing
+also removes recipient rows from the lane's retained last-flush result so departed
 Player references can be collected. Reports already returned to game code stay
 frozen with their original recipient rows. FIFO and state share one flush guard;
 reentrant mutation returns QueueBusy.

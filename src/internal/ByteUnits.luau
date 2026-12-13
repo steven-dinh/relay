@@ -1,10 +1,11 @@
--- Keep these fixed protocol bounds aligned with ServerSession and the frame modules.
+local Limits = require(if script then script.Parent.ProtocolLimits else "./ProtocolLimits")
 local MAXIMUM_NATIVE_ARGUMENTS = 8
-local MAXIMUM_REFERENCES = 16
-local REFERENCE_BYTES = 8
+local MAXIMUM_REFERENCES = Limits.MAXIMUM_REFERENCES
+local REFERENCE_BYTES = Limits.REFERENCE_BYTES
 local BATCH_REFERENCE_FORMAT = 5
 local ORDERED_REFERENCE_FORMAT = 6
 local RPC_V2_FORMAT = 7
+local RPC_ENVELOPE_BYTES = Limits.RPC_ENVELOPE_BYTES
 local NATIVE_TUPLE_PREFIX = 3
 
 -- Native numeric fields travel as Luau numbers regardless of their declared precision.
@@ -29,7 +30,7 @@ local function validEndpointId(endpointId)
         and endpointId >= 0 and endpointId <= 65_535
 end
 
-local function exactInbound(endpointId, ...)
+local function measure(endpointId, capacity, ...)
     if not validEndpointId(endpointId) then return nil end
 
     local argumentCount = select("#", ...)
@@ -46,9 +47,9 @@ local function exactInbound(endpointId, ...)
             elseif endpointId ~= 0 and format == ORDERED_REFERENCE_FORMAT then
                 if length < 12 then return nil end
                 referenceCount = buffer.readu8(payload, 11)
-            elseif endpointId == 0 and format == RPC_V2_FORMAT and length >= 48
-                and buffer.readu8(payload, 44) == 4 then
-                referenceCount = buffer.readu8(payload, 47)
+            elseif endpointId == 0 and format == RPC_V2_FORMAT and length >= RPC_ENVELOPE_BYTES + 4
+                and buffer.readu8(payload, RPC_ENVELOPE_BYTES) == 4 then
+                referenceCount = buffer.readu8(payload, RPC_ENVELOPE_BYTES + 3)
             end
 
             if referenceCount ~= nil then
@@ -95,12 +96,25 @@ local function exactInbound(endpointId, ...)
         else
             return nil
         end
+        if capacity ~= nil and bytes > capacity then return nil end
     end
     return bytes
+end
+
+local function exactInbound(endpointId, ...)
+    return measure(endpointId, nil, ...)
+end
+
+local function admissionCost(endpointId, capacity, observed, measured, ...)
+    -- A measured nil is an unmeasurable packet, not a reason to scan the arguments again.
+    local bytes = if measured then observed else measure(endpointId, capacity, ...)
+    if bytes == nil or bytes > capacity then return capacity + 1 end
+    return math.max(1, bytes)
 end
 
 return table.freeze({
 	REFERENCE_BYTES = REFERENCE_BYTES,
 	fixedNativeBytes = fixedNativeBytes,
 	exactInbound = exactInbound,
+	admissionCost = admissionCost,
 })

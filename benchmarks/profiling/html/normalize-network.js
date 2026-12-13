@@ -33,6 +33,22 @@
         }
         const expectedMarker = options.expectedMarker === undefined ? null : scalar(options.expectedMarker, "expectedMarker");
         requireValue(expectedMarker === null || (typeof expectedMarker === "string" && expectedMarker.length > 0), "invalid expectedMarker");
+        const expectedMarkers = options.expectedMarkers === undefined ? null : options.expectedMarkers;
+        requireValue(expectedMarkers === null || (Array.isArray(expectedMarkers) && expectedMarkers.length > 0 && expectedMarkers.length <= 32),
+            "invalid expectedMarkers");
+        const exactMarkers = new Set();
+        const canonicalExpectedMarkers = [];
+        if (expectedMarkers !== null) {
+            for (const marker of expectedMarkers) {
+                requireValue(typeof marker === "string" && marker.length > 0 && marker.length <= 256, "invalid expected marker");
+                const canonical = marker.startsWith("::") ? marker.slice(2) : marker;
+                requireValue(canonical.length > 0, "empty expected marker");
+                requireValue(!exactMarkers.has(canonical), "duplicate expected marker");
+                exactMarkers.add(canonical);
+                canonicalExpectedMarkers.push(canonical);
+            }
+        }
+        requireValue(expectedMarker === null || expectedMarkers === null, "select either expectedMarker or expectedMarkers");
         const markerPrefix = expectedMarker === null ? null : expectedMarker + "::UiIdle_";
         const decoratedMarker = expectedMarker === null ? null : "::" + expectedMarker;
         const inputFrames = root.Frames;
@@ -46,9 +62,13 @@
         const frames = [], markerDescriptors = [], markerExecutions = [], networkRecords = [], unknownEvents = [];
         const packetRelationships = [], unresolvedLinks = [], unsupported = [];
         const markerIndices = new Set();
+        const markerNames = new Map();
         const stacks = [], currentPacketPerThread = [], packetBuckets = new Map();
+        const scopeErrorGenerations = [];
+        const scopeTimestampGenerations = [], lastScopeTimestamps = [];
         let rawEntries = 0;
         let extensionEntries = 0;
+        let markerPairIssues = 0;
         function markerOrdinal(name) {
             if (expectedMarker === null || typeof name !== "string") return null;
             const canonical = name.startsWith("::") ? name.slice(2) : name;
@@ -60,12 +80,15 @@
         }
         for (let index = 0; index < timerInfo.length; index++) {
             const timer = timerInfo[index];
-            if (!timer || expectedMarker === null) continue;
+            if (!timer || (expectedMarker === null && expectedMarkers === null)) continue;
             const name = timer.name;
             const ordinal = markerOrdinal(name);
-            if (name !== expectedMarker && name !== decoratedMarker && ordinal === null) continue;
+            const canonicalName = typeof name === "string" && name.startsWith("::") ? name.slice(2) : name;
+            const exactMatch = expectedMarkers !== null && typeof name === "string" && exactMarkers.has(canonicalName);
+            if (!exactMatch && name !== expectedMarker && name !== decoratedMarker && ordinal === null) continue;
             reserve();
             markerIndices.add(index);
+            if (expectedMarkers !== null) markerNames.set(index, canonicalName);
             const descriptor = { timerIndex: index, viewerId: scalar(timer.id, "timer id"), name: scalar(name, "timer name") };
             if (ordinal !== null) descriptor.ordinal = ordinal;
             markerDescriptors.push(descriptor);
@@ -95,12 +118,21 @@
             reserve();
             unresolvedLinks.push({ recordId: record.id, reason });
         }
-        function closeScope(scope, exitFrame, exitEntry, end) {
+        function closeScope(scope, exitFrame, exitEntry, end, timerMatched, enclosingScopesVerified, timestampsVerified) {
             if (scope.marker) {
                 scope.marker.endMilliseconds = end;
                 scope.marker.exitFrame = exitFrame;
                 scope.marker.exitEntry = exitEntry;
-                scope.marker.closed = true;
+                const intervalVerified = timerMatched && enclosingScopesVerified && timestampsVerified && end >= scope.start;
+                scope.marker.closed = intervalVerified;
+                if (!intervalVerified) {
+                    markerPairIssues++;
+                    scope.marker.timerMatched = timerMatched;
+                    scope.marker.intervalVerified = false;
+                    scope.marker.invalidReason = !timerMatched ? "exit-timer-mismatch"
+                        : !enclosingScopesVerified ? "nested-scope-mismatch"
+                            : end < scope.start ? "reversed-interval" : "nonmonotonic-scope-timestamps";
+                }
             }
             for (const item of scope.events) {
                 const { record, ctx } = item;
@@ -167,11 +199,19 @@
                     if (type === 1) {
                         const time = scalar(ts[index], "scope enter");
                         requireValue(typeof time === "number", "scope time is not viewer milliseconds");
-                        const scope = { frame: frameIndex, log, entry: index, start: time, events: [] };
+                        const previousTimestamp = lastScopeTimestamps[log];
+                        const timestampRegressed = previousTimestamp !== undefined && time < previousTimestamp;
+                        let timestampGeneration = scopeTimestampGenerations[log] || 0;
+                        if (timestampRegressed) scopeTimestampGenerations[log] = ++timestampGeneration;
+                        lastScopeTimestamps[log] = time;
+                        const scope = { frame: frameIndex, log, entry: index, timerIndex: ti[index],
+                            errorGeneration: scopeErrorGenerations[log] || 0,
+                            timestampGeneration, startTimestampVerified: !timestampRegressed, start: time, events: [] };
                         if (markerIndices.has(ti[index])) {
                             reserve();
                             scope.marker = { id: "marker:" + frameIndex + ":" + log + ":" + index, timerIndex: ti[index], frame: frameIndex, thread: log, entry: index,
                                 startMilliseconds: time, endMilliseconds: null, exitFrame: null, exitEntry: null, closed: false };
+                            if (expectedMarkers !== null) scope.marker.name = markerNames.get(ti[index]);
                             markerExecutions.push(scope.marker);
                         }
                         stack.push(scope);
@@ -180,7 +220,18 @@
                         if (scope) {
                             const time = scalar(ts[index], "scope exit");
                             requireValue(typeof time === "number", "scope time is not viewer milliseconds");
-                            closeScope(scope, frameIndex, index, time);
+                            const previousTimestamp = lastScopeTimestamps[log];
+                            const timestampRegressed = previousTimestamp !== undefined && time < previousTimestamp;
+                            let timestampGeneration = scopeTimestampGenerations[log] || 0;
+                            if (timestampRegressed) scopeTimestampGenerations[log] = ++timestampGeneration;
+                            lastScopeTimestamps[log] = time;
+                            const errorGeneration = scopeErrorGenerations[log] || 0;
+                            const timerMatched = scope.timerIndex === ti[index];
+                            if (!timerMatched) scopeErrorGenerations[log] = errorGeneration + 1;
+                            closeScope(scope, frameIndex, index, time, timerMatched,
+                                scope.errorGeneration === errorGeneration,
+                                !timestampRegressed && scope.startTimestampVerified
+                                    && scope.timestampGeneration === timestampGeneration);
                         }
                     } else if (type > root.EventBaseId) {
                         extensionEntries++;
@@ -244,6 +295,7 @@
             counters.unclosedScope++;
             record.accounting.exclusion = "enclosing scope has no captured exit";
         }
+        if (markerPairIssues) unsupported.push("Some selected marker pairs include a mismatched scope timer, nested scope mismatch, or invalid timestamp order; those marker durations are unusable.");
         for (const entry of packetRelationships) {
             entry.ambiguousReceiveIdentity = entry.receiveRecordIds.length > 1;
             for (const group of entry.deserializationGroups) {
@@ -273,7 +325,7 @@
                 rule: "Closed enclosing scopes only; nonzero replica stages and HTTP asset metadata excluded. Parent and child observations are never added together.",
                 bytesPerSecond: null, bytesPerWorkloadEvent: null, workloadAttributed: false, physicalWireBytes: false },
             availability: { framesDecoded: frames.length, rawEntries, extensionEntries, networkRecordsPresent: networkRecords.length > 0,
-                networkDetailPresent, expectedMarker, markerExecutionCount: markerExecutions.length,
+                networkDetailPresent, expectedMarker, ...(expectedMarkers === null ? {} : { expectedMarkers: canonicalExpectedMarkers }), markerExecutionCount: markerExecutions.length,
                 networkZeroMeaning: networkRecords.length ? null : "No decoded network records; capture verbosity and underlying traffic are not established.",
                 absoluteFrameIdentityVerified: false, timestampSource: "viewer-decoded CPU milliseconds; raw packed network words retained separately" },
             unsupported: unsupported.concat(["No physical-wire, workload-only byte, synchronized-clock, or delivery-latency measurement.", "Packet relationships reproduce viewer bookkeeping and require capture qualification."]) };
